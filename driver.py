@@ -133,21 +133,44 @@ def wait_idle(timeout_s):
     return bool(user32.SendMessageTimeoutW(fswin.find_main_window(), 0, 0, 0, 0x0002, int(timeout_s * 1000), ctypes.byref(res)))
 
 
+SWP_FLAGS = 0x0001 | 0x0004 | 0x0010 | 0x4000  # NOSIZE, NOZORDER, NOACTIVATE, ASYNCWINDOWPOS
+user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+user32.ScreenToClient.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+user32.GetParent.argtypes = [wt.HWND]
+user32.GetParent.restype = wt.HWND
+
+
 def _press(pane, button):
     """Clic logique sur un bouton FlexSim : WM_COMMAND au panneau.
 
-    Le bouton Exécuter ouvre son menu « Debug » si le curseur n'est pas sur lui :
-    on y pose le curseur le temps que FlexSim prenne le clic, puis on le remet.
+    Le bouton Exécuter ouvre son menu « Debug » si le curseur n'est pas sur lui.
+    Plutôt que de déplacer la souris de l'utilisateur, on glisse le bouton sous
+    le curseur le temps du clic, puis on le remet à sa place.
     """
-    saved = wt.POINT()
-    user32.GetCursorPos(ctypes.byref(saved))
-    x, y, w, h = fswin._rect(button)
-    user32.SetCursorPos(x + 8, y + h // 2)
+    # Coordonnées physiques : sans cela, la mise à l'échelle Windows décale le bouton d'un pixel.
+    set_dpi = getattr(user32, "SetThreadDpiAwarenessContext", None)
+    if set_dpi:
+        set_dpi.argtypes, set_dpi.restype = [ctypes.c_void_p], ctypes.c_void_p
+    previous = set_dpi(ctypes.c_void_p(-4)) if set_dpi else None
     try:
-        res = ctypes.c_size_t()
-        user32.SendMessageTimeoutW(pane, fswin.WM_COMMAND, 0, button, 0x0002, 500, ctypes.byref(res))
+        parent = user32.GetParent(button)
+        rect = wt.RECT()
+        user32.GetWindowRect(button, ctypes.byref(rect))
+        home = wt.POINT(rect.left, rect.top)
+        user32.ScreenToClient(parent, ctypes.byref(home))
+        cursor = wt.POINT()
+        user32.GetCursorPos(ctypes.byref(cursor))
+        target = wt.POINT(cursor.x - 8, cursor.y - (rect.bottom - rect.top) // 2)
+        user32.ScreenToClient(parent, ctypes.byref(target))
+        user32.SetWindowPos(button, None, target.x, target.y, 0, 0, SWP_FLAGS & ~0x4000)
+        try:
+            res = ctypes.c_size_t()
+            user32.SendMessageTimeoutW(pane, fswin.WM_COMMAND, 0, button, 0x0002, 500, ctypes.byref(res))
+        finally:
+            user32.SetWindowPos(button, None, home.x, home.y, 0, 0, SWP_FLAGS)
     finally:
-        user32.SetCursorPos(saved.x, saved.y)
+        if previous:
+            set_dpi(previous)
 
 
 def execute(code, timeout_s=120):
@@ -166,10 +189,15 @@ def execute(code, timeout_s=120):
     before = {name: fswin.sci_get_text(h) for name, h in consoles.items()}
     fswin.set_text(value["hwnd"], "")
     fswin.sci_set_text(editor["hwnd"], code)
-    _press(pane["hwnd"], run_btn["hwnd"])
-    if not wait_idle(timeout_s):
-        return {"value": None, "error": f"délai dépassé ({timeout_s} s) : le script tourne peut-être encore"}
-    if close_popup_menus():
+    # Menu Debug ouvert = le code n'a pas été exécuté (souris en mouvement) : on peut réessayer sans risque.
+    for attempt in range(3):
+        _press(pane["hwnd"], run_btn["hwnd"])
+        if not wait_idle(timeout_s):
+            return {"value": None, "error": f"délai dépassé ({timeout_s} s) : le script tourne peut-être encore"}
+        if not close_popup_menus():
+            break
+        time.sleep(0.3)
+    else:
         return {"value": None, "error": "FlexSim a ouvert le menu Debug au lieu d'exécuter ; réessayer"}
     out = fswin.get_text(value["hwnd"])
     for prefix in ("Value:\t", "String:\t"):
