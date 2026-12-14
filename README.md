@@ -41,13 +41,16 @@ Testé uniquement avec Claude Code pour l'instant.
 | `flexsim_inspect` | Ports, labels, variables et code d'un objet ; sans nom, types d'objets et d'articles disponibles. |
 | `flexsim_exec` | Exécute du FlexScript et renvoie le résultat et les erreurs. |
 | `flexsim_build` | Crée et relie des objets en un appel, puis compile leurs règles. N'écrase rien. |
+| `flexsim_processflow` | Crée un Process Flow général : source de jetons, étapes à la suite, boucle éventuelle. |
 | `flexsim_run` | Simule et renvoie entrées, sorties, stocks moyens et max, temps de séjour, temps par état et erreurs. Réplications et scénarios. |
 | `flexsim_capture` | Image de la vue 3D : vue actuelle, de dessus ou en biais, sur tout le modèle ou un objet. |
 | `flexsim_backup` | Sauvegarde, liste, restaure, ou enregistre sous un nouveau fichier. |
 
 `flexsim_build` sait aussi régler : type d'article et planning d'arrivée d'une source, quantités d'un Combiner, étapes d'un MultiProcessor, apparence, labels, déclencheurs, réseaux de déplacement, navigation A* avec obstacles, tables globales, emplois du temps et pannes.
 
-Pas encore couvert : Process Flow, chemins AGV, points de décision et cellules photoélectriques, labels d'emplacement des racks, arrière-plan, import Excel.
+`flexsim_processflow` sait faire : délais, code FlexScript, attente d'un événement, et tâches d'une ressource mobile (se déplacer, travailler, charger, décharger). Les étapes s'enchaînent dans l'ordre : pas de listes, de décisions ni d'embranchements.
+
+Pas encore couvert : listes et embranchements du Process Flow, chemins AGV, points de décision et cellules photoélectriques, labels d'emplacement des racks, arrière-plan, import Excel.
 
 Exemple pour `flexsim_build` :
 

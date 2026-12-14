@@ -536,6 +536,173 @@ for (int i = 1; i <= a.length; i++) {{
             + f"sauvegarde d'avant : {saved}")
 
 
+# --- Process Flow ------------------------------------------------------------
+
+PF_STEPS = ("delay", "code", "set", "wait", "resource", "travel", "work", "load", "unload", "end")
+
+
+def _pf_object(name):
+    return f"model().find({fs(name)})"
+
+
+def _pf_ref(value):
+    """Nom d'objet, "item" (le colis du jeton) ou expression FlexScript."""
+    value = str(value)
+    if value == "item" or value.startswith("token."):
+        return value if value.startswith("token.") else "token.item"
+    return _pf_object(value) if NAME.fullmatch(value) else value
+
+
+def _pf_activities(steps):
+    """[(classe d'activité, réglage)] ; les tâches lisent les labels que le code d'avant vient d'écrire."""
+    out = []
+    for i, step in enumerate(steps):
+        keys = [k for k in step if k in PF_STEPS]
+        if len(keys) != 1:
+            raise ValueError(f"étape {i + 1} : une seule clé parmi {', '.join(PF_STEPS)}")
+        key, v = keys[0], step[keys[0]]
+        first = len(out)
+        if key == "delay":
+            out.append(("Delay", str(v)))
+        elif key == "code":
+            out.append(("CustomCode", str(v)))
+        elif key == "set":
+            out.append(("CustomCode", "\n".join(f"token.{_names(k, 'label')} = {e};" for k, e in v.items())))
+        elif key == "wait":
+            out.append(("WaitForEvent", v))
+        elif key == "resource":
+            out += [("CustomCode", f"token.resource = {_pf_ref(v)};"), ("CreateTS", None)]
+        elif key == "travel":
+            out += [("CustomCode", f"token.destination = {_pf_ref(v)};"), ("TETravel", None)]
+        elif key == "work":
+            out.append(("TEDelay", float(v)))
+        elif key == "load":
+            out += ([] if v == "item" else [("CustomCode", f"token.item = {_pf_ref(v)};")]) + [("TELoad", None)]
+        elif key == "unload":
+            out += [("CustomCode", f"token.destination = {_pf_ref(v)};"), ("TEUnload", None)]
+        elif key == "end":
+            out.append(("FinishTS", None))
+        step["_first"] = first
+    return out
+
+
+def processflow(spec):
+    """Crée un Process Flow général : une source de jetons, des étapes à la suite, et une boucle éventuelle."""
+    name = _names(spec.get("name"), "name")
+    steps = [dict(s) for s in spec.get("steps") or []]
+    if not steps:
+        raise ValueError("steps : au moins une étape")
+    start = spec.get("start") or {"at": 0}
+    if len([k for k in ("at", "every", "on") if k in start]) != 1:
+        raise ValueError('start : {"at": temps}, {"every": "expression"} ou {"on": {"object", "event"}}')
+    activities = _pf_activities(steps)
+    repeat = spec.get("repeat")
+    if repeat is True:
+        repeat = 1
+    if repeat:
+        if not 1 <= int(repeat) <= len(steps):
+            raise ValueError("repeat : true, ou le numéro de l'étape où revenir")
+        back = steps[int(repeat) - 1]["_first"] + 2  # A1 est la source
+    else:
+        activities.append(("Sink", None))
+
+    needed = set()
+    trigger = None
+    for step in steps:
+        for key in ("resource", "travel", "unload", "load"):
+            if key in step and NAME.fullmatch(str(step[key])) and step[key] != "item":
+                needed.add(str(step[key]))
+        if "wait" in step:
+            obj, event = step["wait"].get("object"), step["wait"].get("event")
+            _names(obj, "wait.object")
+            _names(event, "wait.event")
+            needed.add(obj)
+    if "on" in start:
+        obj, event = start["on"].get("object"), start["on"].get("event")
+        _names(obj, "objet")
+        if event not in TRIGGERS:
+            raise ValueError(f"événement inconnu : {event} ({', '.join(TRIGGERS)})")
+        needed.add(obj)
+        trigger = (obj, TRIGGERS[event], event)
+
+    checks = [f'if (objectexists(model().find("Tools/ProcessFlow/{name}"))) return "le Process Flow {name} existe déjà";']
+    checks += [f'if (!objectexists({_pf_object(n)})) return "objet absent : " + {fs(n)};' for n in sorted(needed)]
+    if trigger:
+        checks.append(f'if (objectexists({_pf_object(trigger[0])}.find(">variables/{trigger[1]}"))) '
+                      f'return {fs(trigger[0] + " a déjà un déclencheur " + trigger[2])};')
+    verdict = run("\n".join(checks) + '\nreturn "OK";')
+    if verdict != "OK":
+        raise ValueError("rien n'a été modifié. " + verdict)
+
+    header = "Object current = param(1);\ntreenode activity = param(2);\nToken token = param(3);\n"
+    source = "InterArrivalSource" if "every" in start else "ScheduleSource"
+    lines = ['treenode folder = model().find("Tools").subnodes.assert("ProcessFlow");',
+             'treenode pf = dropuserlibraryobject(library().find("/processflow/ProcessFlow"));',
+             f"pf.name = {fs(name)};", 'treenode acts = library().find("/processflow/activities");', "Array a = [];"]
+    for i, (kind, value) in enumerate([(source, None)] + activities, 1):
+        lines.append(f'{{ treenode n = createcopy(acts.find("{kind}"), pf, 1); n.name = "{i:02d} {kind}"; a.push(n); }}')
+        node = f"a[{i}]"
+        if kind == "Delay":
+            q = f'getvarnode({node}, "delayTimeNode")'
+            lines.append("{ " + _code_node(q, header + f"return {value};") + " }")
+        elif kind == "CustomCode":
+            q = f'getvarnode({node}, "codeNode")'
+            lines.append("{ " + _code_node(q, header + value) + " }")
+        elif kind == "TEDelay":
+            lines.append(f'getvarnode({node}, "var1").value = {value};')
+        elif kind == "WaitForEvent":
+            lines.append(f'{{ treenode e = getvarnode({node}, "events").subnodes[1]; '
+                         f'nodepoint(e.find("objRef"), {_pf_object(value["object"])}); '
+                         f'e.find("eventName").value = {fs(value["event"])}; }}')
+    lines.append('for (int i = 1; i < a.length; i++) { nodepoint(getvarnode(a[i], "next"), a[i + 1]); '
+                 'nodepoint(getvarnode(a[i + 1], "prev"), a[i]); }')
+    if repeat:
+        lines.append(f'nodepoint(getvarnode(a[a.length], "next"), a[{back}]);')
+    if "every" in start:
+        q = 'getvarnode(a[1], "interArrivalTime")'
+        lines.append("{ " + _code_node(q, "Object current = param(1);\ntreenode activity = param(2);\n"
+                                      f"return {start['every']};") + " }")
+    elif "at" in start:
+        lines.append(f'getvarnode(a[1], "arrivals").subnodes[1].subnodes[1].value = {float(start["at"])};')
+    else:
+        lines.append('getvarnode(a[1], "enabled").value = 0;')
+        obj, var, event = trigger
+        item = "treenode item = param(1);\n" if event in ("OnEntry", "OnExit", "OnLoad", "OnUnload") else ""
+        body = (item + f'Token t = Token.create(0, model().find("Tools/ProcessFlow/{name}/01 {source}"), 0);\n'
+                + ("t.item = item;\n" if item else "") + "t.release(0);")
+        lines.append(f'{{ treenode t = {_pf_object(obj)}.find(">variables").subnodes.assert("{var}"); '
+                     + _code_node("t", body) + " }")
+    lines.append('function_s(pf, "attachObject", pf);')
+    lines.append('return "OK";')
+
+    saved = backup()
+    undo = f"treenode p = model().find(\"Tools/ProcessFlow/{name}\"); if (objectexists(p)) p.destroy();"
+    if trigger:
+        undo += f' treenode t = {_pf_object(trigger[0])}.find(">variables/{trigger[1]}"); if (objectexists(t)) t.destroy();'
+    consoles = _read_console()
+    _, kids, by_parent = driver._layout()
+    compiler = driver._consoles(kids, by_parent).get("Compiler Console")
+    if compiler:  # vidée pour que toute erreur de compilation ressorte, même identique à la précédente
+        driver.fswin.sci_set_text(compiler, "")
+    try:
+        out = run("\n".join(lines))
+        if out != "OK":
+            raise RuntimeError(out or "le script s'est interrompu")
+        compile_errors = driver.fswin.sci_get_text(compiler) if compiler else ""
+        if "Error" in compile_errors:
+            raise RuntimeError("erreur de code :\n" + compile_errors.strip()[-800:])
+        driver.execute("resetmodel(); return 1;")
+        errors, _ = _without_noise(driver._new_text(consoles, _read_console()))
+        if errors:
+            raise RuntimeError(errors[-800:])
+    except RuntimeError as e:
+        driver.execute(undo + " resetmodel(); return 1;")
+        raise ValueError(f"Process Flow retiré, il ne démarre pas. {e}\nsauvegarde d'avant : {saved}")
+    listing = "\n".join(f"  {i:02d} {kind}" for i, (kind, _) in enumerate([(source, None)] + activities, 1))
+    return (f"Process Flow {name} créé et réinitialisé sans erreur"
+            + (f", boucle vers l'activité {back:02d}" if repeat else "") + f" :\n{listing}\nsauvegarde d'avant : {saved}")
+
+
 # --- simulation --------------------------------------------------------------
 
 STATES = [("traitement", "STATE_PROCESSING"), ("réglage", "STATE_SETUP"), ("occupé", "STATE_BUSY"),

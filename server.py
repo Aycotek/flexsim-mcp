@@ -91,6 +91,23 @@ TOOLS = [
         },
     },
     {
+        "name": "flexsim_processflow",
+        "description": (
+            "Crée un Process Flow général : des jetons parcourent les étapes dans l'ordre, sans embranchement. "
+            "Étapes (une clé chacune) : delay (s ou expression), code (FlexScript ; token, token.item), "
+            "set {label: expression}, wait {object, event}, puis tâches d'une ressource mobile : resource (nom), "
+            "travel (nom ou \"item\"), work (s), load (\"item\"), unload (nom), end (termine la séquence). "
+            "Pas de listes ni de décisions."
+        ),
+        "inputSchema": {"type": "object", "properties": {
+            "name": {"type": "string"},
+            "start": {"type": "object", "description": "{at: temps} (un jeton), {every: \"exponential(0,10,1)\"} "
+                                                       "ou {on: {object, event}} (jeton avec token.item)."},
+            "steps": {"type": "array", "items": {"type": "object"}},
+            "repeat": {"description": "true, ou le numéro de l'étape où revenir en boucle."}},
+            "required": ["name", "steps"]},
+    },
+    {
         "name": "flexsim_run",
         "description": (
             "Simule jusqu'à un temps donné à vitesse maximale, puis renvoie pour chaque objet entrées, sorties, "
@@ -187,6 +204,8 @@ def call_tool(name, args):
         return features.inspect(args.get("name")), False
     if name == "flexsim_build":
         return features.build(args), False
+    if name == "flexsim_processflow":
+        return features.processflow(args), False
     if name == "flexsim_run":
         return features.simulate(args, float(args.get("timeout_s", 120))), False
     if name == "flexsim_capture":
@@ -219,7 +238,7 @@ def handle(msg):
         return {
             "protocolVersion": params.get("protocolVersion", "2025-06-18"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "flexsim", "version": "0.3.0"},
+            "serverInfo": {"name": "flexsim", "version": "0.4.0"},
         }
     if method == "ping":
         return {}

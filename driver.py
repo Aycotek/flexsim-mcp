@@ -127,6 +127,32 @@ def close_popup_menus():
     return len(found)
 
 
+def blocking_dialog():
+    """Texte d'une boîte de dialogue ouverte par FlexSim (elle fige la simulation), sinon ""."""
+    pid = _flexsim_pid()
+    found = []
+
+    def cb(hwnd, _):
+        p = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value == pid and user32.IsWindowVisible(hwnd) and fswin._cls(hwnd) == "#32770":
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(fswin.WNDENUMPROC(cb), 0)
+    if not found:
+        return ""
+    texts = [fswin.get_text(found[0])]
+
+    def child(hwnd, _):
+        if fswin._cls(hwnd) == "Static":
+            texts.append(fswin.get_text(hwnd))
+        return True
+
+    user32.EnumChildWindows(found[0], fswin.WNDENUMPROC(child), 0)
+    return " | ".join(" ".join(t.split()) for t in texts if t)
+
+
 def wait_idle(timeout_s):
     """Attend que le thread d'interface de FlexSim soit libre (WM_NULL synchrone)."""
     res = ctypes.c_size_t()
@@ -180,6 +206,10 @@ def execute(code, timeout_s=120):
     """
     close_popup_menus()
     main = fswin.find_main_window()
+    if main and not user32.IsWindowEnabled(main):
+        dialog = blocking_dialog()
+        if dialog:
+            raise RuntimeError(f"FlexSim attend une réponse à une boîte de dialogue ({dialog}) : la fermer puis réessayer")
     if main and user32.IsIconic(main):  # réduit : le bouton Exécuter serait hors écran
         user32.ShowWindow(main, 9)  # SW_RESTORE
         time.sleep(1.0)
