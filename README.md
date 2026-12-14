@@ -38,11 +38,16 @@ Testé uniquement avec Claude Code pour l'instant.
 | Outil | Rôle |
 |---|---|
 | `flexsim_model` | Résumé du modèle : objets, positions, liaisons. |
+| `flexsim_inspect` | Ports, labels, variables et code d'un objet ; sans nom, types d'objets et d'articles disponibles. |
 | `flexsim_exec` | Exécute du FlexScript et renvoie le résultat et les erreurs. |
-| `flexsim_build` | Crée des objets, les relie, affecte les transports et compile leurs règles en un appel. N'écrase rien. |
-| `flexsim_run` | Simule jusqu'à un temps donné et renvoie sorties, stocks, occupation et erreurs. |
-| `flexsim_capture` | Renvoie une image de la vue 3D. |
-| `flexsim_backup` | Sauvegarde, liste et restaure le modèle. |
+| `flexsim_build` | Crée et relie des objets en un appel, puis compile leurs règles. N'écrase rien. |
+| `flexsim_run` | Simule et renvoie entrées, sorties, stocks moyens et max, temps de séjour, temps par état et erreurs. Réplications et scénarios. |
+| `flexsim_capture` | Image de la vue 3D : vue actuelle, de dessus ou en biais, sur tout le modèle ou un objet. |
+| `flexsim_backup` | Sauvegarde, liste, restaure, ou enregistre sous un nouveau fichier. |
+
+`flexsim_build` sait aussi régler : type d'article et planning d'arrivée d'une source, quantités d'un Combiner, étapes d'un MultiProcessor, apparence, labels, déclencheurs, réseaux de déplacement, navigation A* avec obstacles, tables globales, emplois du temps et pannes.
+
+Pas encore couvert : Process Flow, chemins AGV, points de décision et cellules photoélectriques, labels d'emplacement des racks, arrière-plan, import Excel.
 
 Exemple pour `flexsim_build` :
 

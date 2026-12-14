@@ -205,7 +205,11 @@ def execute(code, timeout_s=120):
             out = out[len(prefix):]
     result = {"value": out}
     for name, h in consoles.items():
-        new = _new_text(before[name], fswin.sci_get_text(h))
+        after = fswin.sci_get_text(h)
+        new = _new_text(before[name], after)
+        # La console du compilateur est réécrite à chaque essai : deux erreurs identiques se ressemblent.
+        if not new and name == "Compiler Console" and out == "Unable to build correctly":
+            new = after.strip()[-3000:]
         if new:
             result[name] = new
     return result

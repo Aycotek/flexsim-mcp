@@ -3,6 +3,7 @@
 Tout passe par driver.execute (fenêtre Script de FlexSim) ; aucune dépendance.
 """
 import base64
+import ctypes
 import json
 import os
 import re
@@ -15,7 +16,7 @@ import driver
 
 BACKUP_DIR = os.path.join(os.path.expanduser("~"), "Documents", "flexsim-mcp-sauvegardes")
 BACKUP_KEEP = 20
-FOLDERS = ["/fixedresources/", "/taskexecuters/", "/warehousing/", "/conveyor/", "/travelnetworks/", "/"]
+FOLDERS = ["/fixedresources/", "/taskexecuters/", "/warehousing/", "/conveyor/", "/travelnetworks/", "/astar/", "/"]
 DESTRUCTIVE = re.compile(
     r"(\.destroy\s*\(|\bdestroyobject\s*\(|\bdestroynode\b|\bclearcontents\s*\(|\.subnodes\.clear\s*\("
     r"|\bnewmodel\s*\(|\bloadmodel\b|\bcmdloadtree\s*\(|\bdeletemodel\b)")
@@ -44,6 +45,39 @@ def _without_noise(text):
     blocks = re.split(r"(?m)^(?=time: )", text)
     kept = [b for b in blocks if not any(n in b for n in NOISE)]
     return "".join(kept).strip(), len(blocks) - len(kept)
+
+
+def dump(body, timeout_s=120):
+    """Exécute `body`, qui remplit la variable `string s`, et renvoie s en entier.
+
+    Le champ résultat de FlexSim coupe les longues chaînes : on passe par un fichier.
+    """
+    path = os.path.join(tempfile.gettempdir(), f"flexsim-mcp-{os.getpid()}.txt").replace("\\", "/")
+    if os.path.exists(path):
+        os.remove(path)
+    run(f'string s = "";\n{body}\nfileopen({fs(path)}, "w"); fpt(s); fileclose();\nreturn "OK";', timeout_s)
+    if not os.path.isfile(path):
+        raise RuntimeError("le script n'a pas abouti (voir la System Console de FlexSim)")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    finally:
+        os.remove(path)
+
+
+def save_as(path):
+    """Enregistre le modèle sous un nouveau nom, qui devient le document ouvert. N'écrase jamais."""
+    if not path or not path.lower().endswith(".fsm"):
+        raise ValueError("indiquer `file` : chemin complet se terminant par .fsm")
+    path = os.path.abspath(path)
+    if os.path.exists(path):
+        raise ValueError("ce fichier existe déjà, rien n'a été écrit : " + path)
+    if not os.path.isdir(os.path.dirname(path)):
+        raise ValueError("dossier introuvable : " + os.path.dirname(path))
+    run(f'savebyname(model(), {fs(path.replace(chr(92), "/"))}); return "OK";')
+    if not os.path.isfile(path):
+        raise RuntimeError("le fichier n'a pas été créé")
+    return "modèle enregistré sous " + path + " (Ctrl+S écrira désormais dans ce fichier)"
 
 
 # --- sauvegardes -------------------------------------------------------------
@@ -146,14 +180,82 @@ def _vec(v, n, what):
     return [float(x) for x in v]
 
 
+TRIGGERS = {
+    "OnCreation": "creationtrigger", "OnEntry": "entrytrigger", "OnExit": "exittrigger",
+    "OnProcessFinish": "processfinishtrigger", "OnSetupFinish": "setupfinishtrigger",
+    "OnLoad": "loadtrigger", "OnUnload": "unloadtrigger", "OnReset": "resettrigger",
+    "OnMessage": "messagetrigger", "OnArrival": "arrivaltrigger",
+}
+# Réglages propres à un type, avec le type exigé.
+ONLY_FOR = {"item": "Source", "schedule": "Source", "components": "Combiner", "processes": "MultiProcessor",
+            "points": "Barrier"}
+
+
+def _code_node(node, code):
+    """Écrit du FlexScript dans un nœud et le compile."""
+    return f"{node}.value = {fs(code)}; switch_flexscript({node}, 1); buildnodeflexscript({node});"
+
+
+def _expr(value):
+    return "Object current = ownerobject(c);\nObject item = param(1);\nreturn " + str(value) + ";"
+
+
+def _value(v):
+    if isinstance(v, bool):
+        return str(int(v))
+    if isinstance(v, (int, float)):
+        return repr(float(v))
+    return fs(v)
+
+
+def _fill_table(var, rows):
+    """Code qui dimensionne la table `var` (un treenode) et la remplit."""
+    width = max(len(r) for r in rows)
+    out = [f"{{ Table t = Table({var}); t.setSize({len(rows)}, maxof({width}, t.numCols));"]
+    for i, row in enumerate(rows, 1):
+        out += [f"t[{i}][{j}] = {_value(v)};" for j, v in enumerate(row, 1)]
+    return " ".join(out) + " }"
+
+
+def _points(obj, pts, what):
+    if not isinstance(pts, list) or len(pts) < 2:
+        raise ValueError(f"{what} : au moins deux points [x, y]")
+    out = []
+    for j, p in enumerate(pts, 1):
+        px, py = _vec(p, 2, what)
+        out.append(f'{{ treenode p = getvarnode({obj}, "points"); if (p.subnodes.length < {j}) '
+                   f'createcopy(p.subnodes[1], p, 1); p.subnodes[{j}].subnodes[1].value = {px}; '
+                   f'p.subnodes[{j}].subnodes[2].value = {py}; }}')
+    return out
+
+
+def install_dir():
+    """Dossier d'installation de FlexSim, déduit du processus ouvert (.../program/flexsim.exe)."""
+    kernel32 = driver.fswin.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, driver._flexsim_pid())  # QUERY_LIMITED_INFORMATION
+    buf = ctypes.create_unicode_buffer(1024)
+    size = ctypes.c_ulong(1024)
+    try:
+        if not kernel32.QueryFullProcessImageNameW(ctypes.c_void_p(handle), 0, buf, ctypes.byref(size)):
+            return "C:/Program Files/Autodesk/FlexSim 2027"
+    finally:
+        kernel32.CloseHandle(handle)
+    return os.path.dirname(os.path.dirname(buf.value)).replace("\\", "/")
+
+
 def build_script(spec):
     """Vérifie la demande et renvoie (script de contrôle, script de construction, noms créés)."""
     objects = spec.get("objects") or []
     flows = spec.get("flows") or []
     centers = spec.get("centers") or []
     transports = spec.get("transports") or []
-    if not (objects or flows or centers or transports):
-        raise ValueError("rien à construire : indiquer objects, flows, centers ou transports")
+    astar = spec.get("astar") or {}
+    tables = spec.get("tables") or []
+    timetables = spec.get("timetables") or []
+    breakdowns = spec.get("breakdowns") or []
+    if not (objects or flows or centers or transports or astar or tables or timetables or breakdowns):
+        raise ValueError("rien à construire : indiquer objects, flows, centers, transports, astar, tables, "
+                         "timetables ou breakdowns")
 
     new = []
     for o in objects:
@@ -164,6 +266,17 @@ def build_script(spec):
         t = o.get("type")
         if not isinstance(t, str) or not re.fullmatch(r"/?[\w/]+", t):
             raise ValueError(f"type invalide pour {name} : {t!r}")
+        for key, kind in ONLY_FOR.items():
+            if key in o and t.split("/")[-1] != kind:
+                raise ValueError(f"{name} : `{key}` n'existe que pour {kind}")
+        for event in o.get("triggers") or {}:
+            if event not in TRIGGERS:
+                raise ValueError(f"déclencheur inconnu : {event} (connus : {', '.join(TRIGGERS)})")
+        for label in o.get("labels") or {}:
+            _names(label, "label")
+        for key in ("look", "item"):
+            if key in o:
+                _names(o[key], key)
 
     refs = []
     for chain in flows:
@@ -174,8 +287,16 @@ def build_script(spec):
         if len(pair) != 2:
             raise ValueError("centers et transports : paires [a, b]")
         refs += pair
+    refs += list(astar.get("members") or [])
+    for group in timetables + breakdowns:
+        refs += list(group.get("members") or [])
     for r in refs:
         _names(r, "référence")
+    created = [("GlobalTables", "GlobalTable", x) for x in tables]
+    created += [("TimeTables", "TimeTable", x) for x in timetables]
+    created += [("MTBFMTTR", "MTBFMTTR", x) for x in breakdowns]
+    for _, _, x in created:
+        _names(x.get("name"), "nom")
 
     check = ['string err = "";']
     for o in objects:
@@ -186,6 +307,9 @@ def build_script(spec):
         check.append(f'if (objectexists(model().find({fs(o["name"])}))) err += "existe déjà : " + {fs(o["name"])} + "; ";')
     for r in sorted(set(refs) - set(new)):
         check.append(f'if (!objectexists(model().find({fs(r)}))) err += "objet introuvable : " + {fs(r)} + "; ";')
+    for folder, _, x in created:
+        check.append(f'{{ treenode d = model().find("Tools").find({fs(folder)}); if (objectexists(d) && '
+                     f'objectexists(d.find({fs(x["name"])}))) err += "existe déjà : " + {fs(x["name"])} + "; "; }}')
     check.append('return err == "" ? "OK" : err;')
 
     b = ["int n0 = model().subnodes.length;", "Array touched = [];"]
@@ -229,12 +353,77 @@ def build_script(spec):
             b.append(f"if ({nv}.dataType == DATATYPE_STRING) {nv}.value = {fs(code)}; else {{ {number} }}")
         if o.get("hide_name"):
             b.append(f"switch_hidelabel({v}, 1);")
+        if "item" in o:
+            b.append(f"""{{ treenode bin = model().find("Tools").find("FlowItemBin"); int r = 0;
+for (int k = 1; k <= bin.subnodes.length; k++) if (bin.subnodes[k].name == {fs(o["item"])}) r = k;
+if (!r) {{ {UNDO}return "ERREUR type d'article inconnu : " + {fs(o["item"])}; }}
+setvarnum({v}, "itemclass", r); }}""")
+        for label, val in (o.get("labels") or {}).items():
+            b.append(f"{v}.labels.assert({fs(label)}).value = {_value(val)};")
+        for j, (event, code) in enumerate((o.get("triggers") or {}).items()):
+            node = f"g{i}_{j}"
+            b.append(f'treenode {node} = {v}.find(">variables").subnodes.assert({fs(TRIGGERS[event])});')
+            b.append(_code_node(node, "Object current = ownerobject(c);\nObject item = param(1);\n" + str(code)))
+        if "schedule" in o:
+            b.append(f'setvarnum({v}, "arrivalmode", 2);')
+            b.append(_fill_table(f'getvarnode({v}, "schedule")', o["schedule"]))
+        if "processes" in o:
+            steps = o["processes"]
+            b.append(f'{{ treenode t = getvarnode({v}, "optable"); '
+                     f'while (t.subnodes.length < {len(steps)}) createcopy(t.subnodes[1], t, 1); }}')
+            for j, step in enumerate(steps):
+                row = f"p{i}_{j}"
+                b.append(f'treenode {row} = getvarnode({v}, "optable").subnodes[{j + 1}];')
+                b.append(f"{row}.name = {fs(step.get('name', f'Etape{j + 1}'))}; "
+                         f"{row}.subnodes[2].value = {int(step.get('operators', 0))};")
+                b.append(f"treenode {row}t = {row}.subnodes[1];")
+                b.append(_code_node(f"{row}t", _expr(step.get("time", 10))))
+            b.append(f'setvarnum({v}, "nrofprocesses", {len(steps)});')
+        if "points" in o:
+            b += _points(v, o["points"], name + ".points")
+
+    # Apparence : après toutes les créations, pour pouvoir copier un objet du même appel.
+    for i, o in enumerate(objects):
+        if "look" not in o:
+            continue
+        look = o["look"]
+        b.append(f"""{{ treenode src = model().find({fs(look)}); int temp = 0;
+if (!objectexists(src)) {{
+	treenode lib = library().find({fs(FOLDERS[0] + look)});
+	if (!objectexists(lib)) lib = library().find({fs(FOLDERS[1] + look)});
+	if (!objectexists(lib)) {{ {UNDO}return "ERREUR apparence introuvable : " + {fs(look)}; }}
+	src = createinstance(lib, model()); temp = 1;
+}}
+treenode shp = src.find(">visual/shape");
+string file = "";
+if (objectexists(shp) && shp.dataType == DATATYPE_STRING) file = shp.value;
+if (file != "") {{
+	setobjectshapeindex(o{i}, loadthreedobject({fs(install_dir() + "/")} + file, "look_" + {fs(look)}));
+	treenode mine = o{i}.find(">visual/shape"); if (objectexists(mine)) mine.value = file;
+}} else {{
+	treenode idx = src.find(">visual/shapeindex"); if (objectexists(idx)) {{ double v = idx.value; setobjectshapeindex(o{i}, v); }}
+}}
+Array keys = ["offsetx","offsety","offsetz","offsetsx","offsetsy","offsetsz","offsetrx","offsetry","offsetrz"];
+for (int k = 1; k <= keys.length; k++) {{
+	string key = keys[k];
+	treenode a = src.find(">spatial/" + key); treenode z = o{i}.find(">spatial/" + key);
+	if (objectexists(a) && objectexists(z)) z.value = a.value;
+}}
+if (temp) src.destroy(); }}""")
 
     for chain in flows:
         for a, c in zip(chain, chain[1:]):
             b.append(f'contextdragconnection(model().find({fs(a)}), model().find({fs(c)}), "A");')
     for a, c in centers:
         b.append(f'contextdragconnection(model().find({fs(a)}), model().find({fs(c)}), "S");')
+    if any(o.get("components") for o in objects):
+        b.append("resetmodel();")  # la liste des composants n'est remplie qu'à la réinitialisation
+    for i, o in enumerate(objects):
+        for port, qty in (o.get("components") or {}).items():
+            n = int(port)
+            b.append(f"""{{ treenode cl = getvarnode(o{i}, "componentlist");
+if ({n} < 2 || cl.subnodes.length < {n - 1}) {{ {UNDO}return "ERREUR port {n} : relier d'abord les flux entrants du Combiner"; }}
+cl.subnodes[{n - 1}].subnodes[1].value = {float(qty)}; }}""")
     for i, (src, mover) in enumerate(transports):
         # Un convoyeur expédie par ses transferts de sortie : on les retrouve par leur point de transfert.
         b.append(f"""treenode s{i} = model().find({fs(src)}); treenode m{i} = model().find({fs(mover)}); touched.push(m{i});
@@ -259,6 +448,40 @@ for (int k = 1; k <= from{i}.length; k++) {{
 	contextdragconnection(f, m{i}, "S");
 	touched.push(f);
 }}""")
+
+    if astar:
+        b.append("""treenode nav = NULL;
+for (int k = 1; k <= model().subnodes.length; k++)
+	if (getname(classobject(model().subnodes[k])) == "AStarNavigator") nav = model().subnodes[k];
+if (!objectexists(nav)) nav = createinstance(library().find("/astar/AStarNavigator"), model());""")
+        for m in astar.get("members") or []:
+            b.append(f'contextdragconnection(nav, model().find({fs(m)}), "A");')
+        for i, wall in enumerate(astar.get("barriers") or []):
+            b.append(f'Object w{i} = createinstance(library().find("/astar/Barrier"), model()); touched.push(w{i});')
+            b += _points(f"w{i}", wall, "barriers")
+            b.append(f'contextdragconnection(nav, w{i}, "A");')
+
+    for i, (folder, kind, x) in enumerate(created):
+        b.append(f'treenode d{i} = createinstance(library().find("/{kind}"), '
+                 f'model().find("Tools").subnodes.assert({fs(folder)})); d{i}.name = {fs(x["name"])};')
+        if kind == "GlobalTable":
+            if x.get("rows"):
+                b.append(_fill_table(f"d{i}", x["rows"]))
+            continue
+        for m in x.get("members") or []:
+            b.append(f'memberadd(model().find({fs(m)}), {fs(x["name"])}, {1 if kind == "TimeTable" else 2});')
+        if kind == "TimeTable":
+            down = [[start, 12, duration] for start, duration in (x.get("down") or [])]  # 12 : arrêt planifié
+            if down:
+                b.append(_fill_table(f'getvarnode(d{i}, "table")', down))
+            # Sans ces deux réglages, l'emploi du temps créé par script ne se déclenche pas.
+            b.append(f'setvarnum(d{i}, "repeattype", 0); setvarnum(d{i}, "repeattime", {float(x.get("repeat", 86400))});')
+        else:
+            for key, var in (("mtbf", "mtbf"), ("mttr", "mttr"), ("first", "firstmtbf")):
+                if key in x:
+                    node = f"d{i}_{key}"
+                    b.append(f'treenode {node} = getvarnode(d{i}, "{var}");')
+                    b.append(_code_node(node, "return " + str(x[key]) + ";"))
 
     # Sans compilation, les règles FlexScript des objets créés par script ne s'exécutent pas.
     b.append("""for (int k = n0 + 1; k <= model().subnodes.length; k++) touched.push(model().subnodes[k]);
@@ -291,16 +514,39 @@ def build(spec):
         raise RuntimeError(f"construction incomplète ({e}). Revenir en arrière : flexsim_backup restore {saved}")
     if not out.startswith("OK"):
         raise ValueError(f"construction annulée, aucun objet ajouté. {out}")
+    ports = ""
+    if new:
+        names = ", ".join(fs(n) for n in new)
+        ports = dump(f"""Array a = [{names}];
+for (int i = 1; i <= a.length; i++) {{
+	string nm = a[i];
+	treenode n = model().find(nm);
+	if (!objectexists(n)) continue;
+	Object o = n;
+	if (!o.inObjects.length && !o.outObjects.length) continue;
+	s += "  " + nm + " : entrées [";
+	for (int k = 1; k <= o.inObjects.length; k++) s += (k > 1 ? ", " : "") + o.inObjects[k].name;
+	s += "] sorties [";
+	for (int k = 1; k <= o.outObjects.length; k++) s += (k > 1 ? ", " : "") + o.outObjects[k].name;
+	s += "]\\n";
+}}""")
     return (f"créé : {len(new)} objet(s) demandés, {out.split()[1]} nœud(s) ajoutés ; "
             f"{len(spec.get('flows') or [])} flux, {len(spec.get('transports') or [])} transport(s), règles compilées.\n"
-            f"sauvegarde d'avant : {saved}")
+            + (f"ports, dans l'ordre :\n{ports}" if ports else "")
+            + f"sauvegarde d'avant : {saved}")
 
 
 # --- simulation --------------------------------------------------------------
 
-STATS = """double t = Model.time;
-string s = "nom | entrées | sorties | contenu | occupation%\\n";
-for (int i = 1; i <= model().subnodes.length; i++) {
+STATES = [("traitement", "STATE_PROCESSING"), ("réglage", "STATE_SETUP"), ("occupé", "STATE_BUSY"),
+          ("bloqué", "STATE_BLOCKED"), ("inactif", "STATE_IDLE"), ("attente opérateur", "STATE_WAITING_FOR_OPERATOR"),
+          ("attente transport", "STATE_WAITING_FOR_TRANSPORT"), ("panne", "STATE_BREAKDOWN"),
+          ("arrêt planifié", "STATE_SCHEDULED_DOWN")]
+
+
+def _stats_script(prefix):
+    lines = [f"string PREFIX = {fs(prefix)};", "double t = Model.time;",
+             """for (int i = 1; i <= model().subnodes.length; i++) {
 	treenode n = model().subnodes[i];
 	if (!isclasstype(n, CLASSTYPE_FLEXSIMOBJECT)) continue;
 	int te = isclasstype(n, CLASSTYPE_TASKEXECUTER);
@@ -308,49 +554,168 @@ for (int i = 1; i <= model().subnodes.length; i++) {
 	if (!te && !fr) continue;
 	if (PREFIX != "" && n.name.search(PREFIX) != 1) continue;
 	Object o = n;
-	s += o.name + " | " + string.fromNum(o.stats.input.value, 0) + " | " + string.fromNum(o.stats.output.value, 0);
-	s += " | " + (fr ? string.fromNum(n.subnodes.length, 0) : "-");
-	s += " | " + (te && t > 0 ? string.fromNum(100 * (1 - o.stats.state().getTotalTimeAt(STATE_IDLE) / t), 0) : "-") + "\\n";
-}
-return s;"""
+	s += o.name + "\\tentrées=" + string.fromNum(o.stats.input.value, 0) + "\\tsorties=" + string.fromNum(o.stats.output.value, 0);
+	if (fr) {
+		s += "\\tcontenu=" + string.fromNum(n.subnodes.length, 0);
+		s += "\\tcontenu moyen=" + string.fromNum(o.stats.content.average, 2) + "\\tcontenu max=" + string.fromNum(o.stats.content.maximum, 0);
+		s += "\\tséjour moyen s=" + string.fromNum(o.stats.staytime.average, 1);
+	}
+	if (t > 0) {"""]
+    lines += [f'\t\t{{ double d = o.stats.state().getTotalTimeAt({const}); if (d > 0) s += "\\t% {label}=" + string.fromNum(100 * d / t, 1); }}'
+              for label, const in STATES]
+    lines.append('\t}\n\ts += "\\n";\n}')
+    return "\n".join(lines)
+
+
+def _parse_stats(text):
+    out = {}
+    for line in text.splitlines():
+        name, *fields = line.split("\t")
+        out[name] = {k: float(v) for k, v in (f.split("=", 1) for f in fields)}
+    return out
+
+
+def _one_run(until, reset, seed, timeout_s):
+    head = "resetmodel(); " if reset else ""
+    if seed is not None:  # après la réinitialisation, sinon FlexSim remet ses germes
+        head += f"for (int k = 0; k < 100; k++) randinit(k, {seed} + 7919 * k); "
+    driver.execute(f"{head}stoptime({until}); runspeed(100000); go(); return Model.time;")
+    deadline, last, still = time.time() + timeout_s, -1.0, 0
+    while True:
+        now = float(driver.execute("return string.fromNum(Model.time, 3);").get("value") or 0)
+        if now >= until - 0.001:
+            return ""
+        still = still + 1 if now == last else 0
+        last = now
+        if still >= 4:
+            return f"la simulation s'est arrêtée à t={now:.0f} (erreur ou plus aucun événement)\n"
+        if time.time() > deadline:
+            return f"délai dépassé ({timeout_s:.0f} s) : arrêt à t={now:.0f}\n"
+        time.sleep(1.0)
+
+
+def _table(stats):
+    return "\n".join(name + " | " + " | ".join(f"{k}={v:g}" for k, v in m.items()) for name, m in stats.items())
+
+
+def _spread(runs):
+    """Moyenne [min ; max] de chaque mesure sur les réplications."""
+    lines = []
+    for name in runs[0]:
+        keys = []
+        for r in runs:
+            keys += [k for k in r.get(name, {}) if k not in keys]
+        parts = []
+        for k in keys:
+            vals = [r.get(name, {}).get(k, 0.0) for r in runs]
+            text = f"{k}={sum(vals) / len(vals):.4g}"
+            if min(vals) != max(vals):
+                text += f" [{min(vals):g} ; {max(vals):g}]"
+            parts.append(text)
+        lines.append(name + " | " + " | ".join(parts))
+    return "\n".join(lines)
 
 
 def simulate(args, timeout_s=120):
     until = float(args["until"])
     if until <= 0:
         raise ValueError("until doit être positif (secondes simulées)")
-    prefix = args.get("prefix") or ""
-    reset = "resetmodel(); " if args.get("reset", True) else ""
+    reps = int(args.get("replications") or 1)
+    if not 1 <= reps <= 100:
+        raise ValueError("replications : de 1 à 100")
+    scenarios = args.get("scenarios") or []
+    for sc in scenarios:
+        _names(sc.get("object"), "objet")
+        _names(sc.get("var"), "variable")
+        float(sc["value"])
+    reset = args.get("reset", True) or reps > 1 or bool(scenarios)
+    script = _stats_script(args.get("prefix") or "")
     consoles = _read_console()
     old = run('return string.fromNum(stoptime(-1), 4) + " " + string.fromNum(node("MAIN:/project/exec/step").value, 4);')
     old_stop, old_speed = (float(x) for x in old.split())
-    note = ""
+    notes, blocks = "", []
     try:
-        driver.execute(f"{reset}stoptime({until}); runspeed(100000); go(); return Model.time;")
-        deadline, last, still = time.time() + timeout_s, -1.0, 0
-        while True:
-            now = float(driver.execute("return string.fromNum(Model.time, 3);").get("value") or 0)
-            if now >= until - 0.001:
-                break
-            still = still + 1 if now == last else 0
-            last = now
-            if still >= 4:
-                note = f"la simulation s'est arrêtée à t={now:.0f} (erreur ou plus aucun événement)\n"
-                break
-            if time.time() > deadline:
-                note = f"délai dépassé ({timeout_s:.0f} s) : arrêt à t={now:.0f}\n"
-                break
-            time.sleep(1.0)
+        for sc in scenarios or [None]:
+            previous, node = None, ""
+            if sc:
+                node = f'getvarnode(model().find({fs(sc["object"])}), {fs(sc["var"])})'
+                previous = run(f'treenode q = {node}; if (!objectexists(q) || q.dataType != DATATYPE_NUMBER) return "NON"; '
+                               f'return string.fromNum(q.value, 6);')
+                if previous == "NON":
+                    raise ValueError(f"{sc['object']}.{sc['var']} n'est pas une variable numérique")
+                run(f'{node}.value = {float(sc["value"])}; return "OK";')
+            try:
+                runs = []
+                for rep in range(reps):
+                    seed = 1000003 * (rep + 1) if reps > 1 else None
+                    notes += _one_run(until, reset, seed, timeout_s)
+                    driver.execute("stop(); return 1;")
+                    runs.append(_parse_stats(dump(script)))
+                title = f"--- {sc['object']}.{sc['var']} = {sc['value']} ---\n" if sc else ""
+                blocks.append(title + (_table(runs[0]) if reps == 1 else _spread(runs)))
+            finally:
+                if sc:
+                    run(f'{node}.value = {float(previous)}; return "OK";')
     finally:
         driver.execute(f"stop(); stoptime({old_stop}); runspeed({old_speed}); return 1;")
-    stats = run(f"string PREFIX = {fs(prefix)};\n" + STATS)
-    at = run("return string.fromNum(Model.time, 1);")
-    errors, noise = _without_noise(driver._new_text(consoles, _read_console()))
-    out = f"t={at} s simulées\n{note}{stats}"
+    errors, _ = _without_noise(driver._new_text(consoles, _read_console()))
+    head = f"t={until:g} s simulées" + (f", {reps} réplications : moyenne [min ; max]" if reps > 1 else "")
+    out = head + "\n" + notes + "\n".join(blocks)
     if errors:
         out += "\n[erreurs pendant la simulation]\n" + errors[-1500:]
     return out
 
+
+# --- inspection --------------------------------------------------------------
+
+def inspect(name=None):
+    if not name:
+        return dump("""treenode lib = library();
+for (int i = 1; i <= lib.subnodes.length; i++) {
+	treenode d = lib.subnodes[i];
+	if (d.name != "fixedresources" && d.name != "taskexecuters" && d.name != "warehousing" && d.name != "conveyor" && d.name != "travelnetworks" && d.name != "astar") continue;
+	s += d.name + " : ";
+	for (int k = 1; k <= d.subnodes.length; k++) s += d.subnodes[k].name + " ";
+	s += "\\n";
+}
+treenode bin = model().find("Tools").find("FlowItemBin");
+s += "types d'articles : ";
+for (int k = 1; k <= bin.subnodes.length; k++) s += bin.subnodes[k].name + " ; ";""")
+    _names(name, "objet")
+    return dump(f"""treenode n = model().find({fs(name)});
+if (!objectexists(n)) s = "objet introuvable : " + {fs(name)};
+else {{
+	Object o = n;
+	s += o.name + " [" + getname(classobject(n)) + "] position " + string.fromNum(o.location.x, 2) + ", " + string.fromNum(o.location.y, 2) + ", " + string.fromNum(o.location.z, 2);
+	s += " ; taille " + string.fromNum(o.size.x, 2) + ", " + string.fromNum(o.size.y, 2) + ", " + string.fromNum(o.size.z, 2);
+	s += "\\nentrées : "; for (int k = 1; k <= o.inObjects.length; k++) s += string.fromNum(k, 0) + "=" + o.inObjects[k].name + " ";
+	s += "\\nsorties : "; for (int k = 1; k <= o.outObjects.length; k++) s += string.fromNum(k, 0) + "=" + o.outObjects[k].name + " ";
+	s += "\\ncentraux : "; for (int k = 1; k <= o.centerObjects.length; k++) s += string.fromNum(k, 0) + "=" + o.centerObjects[k].name + " ";
+	treenode lb = n.find(">labels");
+	if (objectexists(lb) && lb.subnodes.length) {{
+		s += "\\nlabels : ";
+		for (int k = 1; k <= lb.subnodes.length; k++) {{
+			treenode q = lb.subnodes[k]; s += q.name;
+			if (q.dataType == DATATYPE_NUMBER) s += "=" + string.fromNum(q.value, 2);
+			else if (q.dataType == DATATYPE_STRING) {{ string c = q.value; s += "=" + c; }}
+			s += " ; ";
+		}}
+	}}
+	treenode v = n.find(">variables");
+	s += "\\nvariables :";
+	if (objectexists(v)) for (int k = 1; k <= v.subnodes.length; k++) {{
+		treenode q = v.subnodes[k];
+		if (q.dataType == DATATYPE_NUMBER) s += "\\n  " + q.name + " = " + string.fromNum(q.value, 2);
+		else if (q.dataType == DATATYPE_STRING) {{
+			string c = q.value;
+			int a = c.search("/**/");
+			s += "\\n  " + q.name + " (code) : " + (a >= 1 ? c.slice(a) : c);
+		}} else if (q.subnodes.length) s += "\\n  " + q.name + " (" + string.fromNum(q.subnodes.length, 0) + " éléments)";
+	}}
+}}""")
+
+
+# --- console -----------------------------------------------------------------
 
 def _read_console():
     _, kids, by_parent = driver._layout()
@@ -384,8 +749,42 @@ def bmp_to_png(data):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b"")
 
 
-def capture(width=1280, height=720):
+# rotation de la caméra (rx, ry, rz) par type de vue
+ANGLES = {"top": (-90, 0, 0), "iso": (-50, 0, 30)}
+
+
+def _frame(view, focus, width, height):
+    """Cadre la vue 3D sur tout le modèle, ou sur l'objet `focus`."""
+    if view not in ANGLES:
+        raise ValueError("view : current, top ou iso")
+    if focus:
+        _names(focus, "objet")
+    box = run(f"""string only = {fs(focus or "")};
+double x0 = 1000000000; double y0 = 1000000000; double x1 = -1000000000; double y1 = -1000000000;
+for (int i = 1; i <= model().subnodes.length; i++) {{
+	treenode n = model().subnodes[i];
+	if (!isclasstype(n, CLASSTYPE_FLEXSIMOBJECT)) continue;
+	if (only != "" && n.name != only) continue;
+	if (only == "" && !isclasstype(n, CLASSTYPE_FIXEDRESOURCE) && !isclasstype(n, CLASSTYPE_TASKEXECUTER)) continue;
+	Object o = n;
+	x0 = Math.min(x0, o.location.x); x1 = Math.max(x1, o.location.x + o.size.x);
+	y0 = Math.min(y0, o.location.y - o.size.y); y1 = Math.max(y1, o.location.y);
+}}
+if (x1 < x0) return "VIDE";
+return string.fromNum(x0, 2) + " " + string.fromNum(y0, 2) + " " + string.fromNum(x1, 2) + " " + string.fromNum(y1, 2);""")
+    if box == "VIDE":
+        raise ValueError("rien à cadrer : " + (focus or "modèle vide"))
+    x0, y0, x1, y1 = (float(v) for v in box.split())
+    radius = max(y1 - y0, (x1 - x0) * height / width) * 1.3 + 6
+    rx, ry, rz = ANGLES[view]
+    run(f'treenode v = nodefromwindow(activedocumentview()); setcameradirection(v, {(x0 + x1) / 2}, {(y0 + y1) / 2}, '
+        f'{radius}, {rx}, {ry}, {rz}); repaintview(v); return "OK";')
+
+
+def capture(width=1280, height=720, view="current", focus=None):
     width, height = max(200, min(int(width), 2560)), max(150, min(int(height), 1440))
+    if view != "current" or focus:
+        _frame("top" if view == "current" else view, focus, width, height)
     path = os.path.join(tempfile.gettempdir(), f"flexsim-mcp-{os.getpid()}.bmp").replace("\\", "/")
     if os.path.exists(path):
         os.remove(path)

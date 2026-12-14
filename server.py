@@ -44,12 +44,20 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "flexsim_inspect",
+        "description": "Réglages d'un objet : ports, labels, variables et leur code. Sans `name` : types d'objets et d'articles disponibles.",
+        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+    },
+    {
         "name": "flexsim_build",
         "description": (
             "Crée des objets, les relie et affecte les transports en un appel, puis compile leurs règles "
             "(obligatoire pour qu'ils fonctionnent). Refuse d'écraser un objet existant ; sauvegarde avant. "
             "Types : Source, Queue, Processor, Sink, Combiner, Operator, Transporter, TaskExecuter, Robot, Elevator, "
-            "ASRSvehicle, Crane, Dispatcher, Rack, FloorStorage, StraightConveyor, VisualTool."
+            "ASRSvehicle, Crane, Dispatcher, Rack, FloorStorage, StraightConveyor, Separator, MultiProcessor, "
+            "NetworkNode, VisualTool. Réseau de déplacement : relier par `flows` les nœuds entre eux, puis chaque "
+            "nœud à la ressource mobile et à chaque poste desservi. Navigation A* : `astar`. "
+            "Routage : vars sendtoport (ex. \"item.Type\"). La réponse liste les ports dans l'ordre."
         ),
         "inputSchema": {
             "type": "object",
@@ -62,7 +70,19 @@ TOOLS = [
                     "rotation": {"type": "number", "description": "degrés autour de z"},
                     "length": {"type": "number", "description": "convoyeur : longueur ; x,y = départ"},
                     "vars": {"type": "object", "description": "ex. {\"cycletime\": \"10\", \"maxcontent\": 20} ; une chaîne est une expression FlexScript"},
-                    "hide_name": {"type": "boolean"}}, "required": ["name", "type"]}},
+                    "hide_name": {"type": "boolean"},
+                    "item": {"type": "string", "description": "Source : type d'article (Box, Pallet...)."},
+                    "components": {"type": "object", "description": "Combiner : quantité par port d'entrée, ex. {\"2\": 4}."},
+                    "processes": {"type": "array", "items": {"type": "object"}, "description": "MultiProcessor : [{name, time, operators}]."},
+                    "look": {"type": "string", "description": "Copier l'apparence d'un objet ou d'un type, ex. \"Queue\"."},
+                    "labels": {"type": "object", "description": "Labels de l'objet, ex. {\"Type\": 1}."},
+                    "triggers": {"type": "object", "description": "OnCreation, OnEntry, OnExit, OnProcessFinish, OnSetupFinish, OnLoad, OnUnload, OnReset, OnMessage -> code FlexScript (current et item définis)."},
+                    "schedule": {"type": "array", "items": {"type": "array"}, "description": "Source : planning d'arrivée [[temps, nom, quantité], ...]."}},
+                    "required": ["name", "type"]}},
+                "astar": {"type": "object", "description": "{members: [ressources mobiles ou obstacles], barriers: [[[x1,y1],[x2,y2]], ...]}"},
+                "tables": {"type": "array", "items": {"type": "object"}, "description": "Tables globales [{name, rows: [[...]]}]."},
+                "timetables": {"type": "array", "items": {"type": "object"}, "description": "Emplois du temps [{name, members: [...], down: [[début_s, durée_s]], repeat: période_s (défaut 86400)}]."},
+                "breakdowns": {"type": "array", "items": {"type": "object"}, "description": "Pannes [{name, members: [...], mtbf, mttr, first}] (expressions, en secondes)."},
                 "flows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": "Chaînes de flux, ex. [[\"A\",\"B\",\"C\"]]"},
                 "centers": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": "Liaisons centrales [a, b] (opérateur de process, dispatcher)."},
                 "transports": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": "[expéditeur, ressource mobile] ; l'expéditeur peut être un convoyeur."},
@@ -73,8 +93,10 @@ TOOLS = [
     {
         "name": "flexsim_run",
         "description": (
-            "Simule jusqu'à un temps donné à vitesse maximale, puis renvoie entrées, sorties, contenu et occupation "
-            "de chaque objet, plus les erreurs survenues. Remet ensuite la vitesse et l'arrêt d'origine."
+            "Simule jusqu'à un temps donné à vitesse maximale, puis renvoie pour chaque objet entrées, sorties, "
+            "contenu moyen et max, temps de séjour et pourcentage de temps par état (bloqué, traitement...), plus les "
+            "erreurs. Permet des réplications (germes différents) et des scénarios sur une variable numérique. "
+            "Remet ensuite la vitesse, l'arrêt et les variables d'origine."
         ),
         "inputSchema": {
             "type": "object",
@@ -82,25 +104,31 @@ TOOLS = [
                 "until": {"type": "number", "description": "Temps simulé à atteindre, en secondes."},
                 "reset": {"type": "boolean", "description": "Repartir de zéro (défaut true)."},
                 "prefix": {"type": "string", "description": "Ne détailler que les objets dont le nom commence ainsi."},
-                "timeout_s": {"type": "number", "description": "Délai réel maximal (défaut 120)."},
+                "timeout_s": {"type": "number", "description": "Délai réel maximal par simulation (défaut 120)."},
+                "replications": {"type": "integer", "description": "1 à 100 : moyenne, min et max."},
+                "scenarios": {"type": "array", "items": {"type": "object"}, "description": "[{object, var, value}] : une série par valeur."},
             },
             "required": ["until"],
         },
     },
     {
         "name": "flexsim_capture",
-        "description": "Image de la vue 3D active de FlexSim (sans capture d'écran de l'ordinateur).",
-        "inputSchema": {"type": "object", "properties": {"width": {"type": "integer"}, "height": {"type": "integer"}}},
+        "description": "Image de la vue 3D active de FlexSim (sans capture d'écran de l'ordinateur). "
+                       "view=top ou iso recadre la caméra sur tout le modèle, focus sur un objet.",
+        "inputSchema": {"type": "object", "properties": {
+            "width": {"type": "integer"}, "height": {"type": "integer"},
+            "view": {"type": "string", "enum": ["current", "top", "iso"]}, "focus": {"type": "string"}}},
     },
     {
         "name": "flexsim_backup",
         "description": (
             "Sauvegardes du modèle, sans changer le fichier ouvert : save, list, ou restore "
-            "(remplace le modèle ouvert ; la dernière sauvegarde si `file` est absent)."
+            "(remplace le modèle ouvert ; la dernière sauvegarde si `file` est absent). save_as enregistre le "
+            "modèle sous un nouveau fichier .fsm, qui devient le document ouvert, sans jamais écraser."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"action": {"type": "string", "enum": ["save", "list", "restore"]}, "file": {"type": "string"}},
+            "properties": {"action": {"type": "string", "enum": ["save", "list", "restore", "save_as"]}, "file": {"type": "string"}},
             "required": ["action"],
         },
     },
@@ -125,6 +153,8 @@ def _format(result):
     lines = []
     if result.get("value") is not None:
         lines.append(result["value"])
+        if len(result["value"]) > 1000 and result["value"].endswith("..."):
+            lines.append("[résultat coupé par FlexSim : écrire la chaîne avec fileopen/fpt/fileclose puis lire le fichier]")
     if result.get("error"):
         lines.append("[erreur] " + result["error"])
     for name in driver.CONSOLES:
@@ -153,12 +183,15 @@ def call_tool(name, args):
         if saved:
             text += f"\n[sauvegarde avant suppression] {saved}"
         return text, failed
+    if name == "flexsim_inspect":
+        return features.inspect(args.get("name")), False
     if name == "flexsim_build":
         return features.build(args), False
     if name == "flexsim_run":
         return features.simulate(args, float(args.get("timeout_s", 120))), False
     if name == "flexsim_capture":
-        data = features.capture(args.get("width", 1280), args.get("height", 720))
+        data = features.capture(args.get("width", 1280), args.get("height", 720),
+                                args.get("view", "current"), args.get("focus"))
         return [{"type": "image", "data": data, "mimeType": "image/png"}], False
     if name == "flexsim_backup":
         action = args.get("action")
@@ -166,9 +199,11 @@ def call_tool(name, args):
             return "sauvegarde : " + features.backup(), False
         if action == "list":
             return "\n".join(features.list_backups()) or "aucune sauvegarde", False
+        if action == "save_as":
+            return features.save_as(args.get("file")), False
         if action == "restore":
             return features.restore(args.get("file")), False
-        raise ValueError("action : save, list ou restore")
+        raise ValueError("action : save, list, restore ou save_as")
     if name == "flexsim_model":
         with open(os.path.join(HERE, "summary.fs"), encoding="utf-8") as f:
             result = driver.execute(f.read())
@@ -184,7 +219,7 @@ def handle(msg):
         return {
             "protocolVersion": params.get("protocolVersion", "2025-06-18"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "flexsim", "version": "0.2.0"},
+            "serverInfo": {"name": "flexsim", "version": "0.3.0"},
         }
     if method == "ping":
         return {}
