@@ -76,12 +76,19 @@ def _rect(hwnd):
     return (r.left, r.top, r.right - r.left, r.bottom - r.top)
 
 
+def _classname(hwnd):
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+
 def find_main_window():
     """Fenêtre principale de FlexSim (titre « Autodesk FlexSim ... »)."""
     found = []
 
     def cb(hwnd, _):
-        if user32.IsWindowVisible(hwnd) and _text(hwnd).startswith("Autodesk FlexSim"):
+        if user32.IsWindowVisible(hwnd) and _text(hwnd).startswith("Autodesk FlexSim") \
+                and _classname(hwnd) == "CWindowMainAppWnd":
             found.append(hwnd)
         return True
 

@@ -238,7 +238,7 @@ def handle(msg):
         return {
             "protocolVersion": params.get("protocolVersion", "2025-06-18"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "flexsim", "version": "0.4.0"},
+            "serverInfo": {"name": "flexsim", "version": "0.4.1"},
         }
     if method == "ping":
         return {}
