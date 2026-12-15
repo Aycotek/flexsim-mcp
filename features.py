@@ -4,6 +4,7 @@ Tout passe par driver.execute (fenêtre Script de FlexSim) ; aucune dépendance.
 """
 import base64
 import ctypes
+import math
 import json
 import os
 import re
@@ -20,7 +21,7 @@ FOLDERS = ["/fixedresources/", "/taskexecuters/", "/warehousing/", "/conveyor/",
 DESTRUCTIVE = re.compile(
     r"(\.destroy\s*\(|\bdestroyobject\s*\(|\bdestroynode\b|\bclearcontents\s*\(|\.subnodes\.clear\s*\("
     r"|\bnewmodel\s*\(|\bloadmodel\b|\bcmdloadtree\s*\(|\bdeletemodel\b)")
-NOISE = ("OnMouseMove", "treewin__")
+NOISE = ("OnMouseMove", "treewin__", "OnPreDraw", "prepareDraw")
 
 
 def fs(text):
@@ -33,10 +34,14 @@ def run(code, timeout_s=120):
     r = driver.execute(code, timeout_s)
     if r.get("error"):
         raise RuntimeError(r["error"])
-    if r.get("value") == "Unable to build correctly" or "exception" in r.get("System Console", "").replace("OnMouseMove", ""):
+    # exceptions d'affichage (le dessin d'un AGV sans chemin, la souris) : bruit de l'interface, pas une erreur du script
+    console = "\n".join(l for l in r.get("System Console", "").splitlines()
+                        if not any(k in l for k in ("OnMouseMove", "OnPreDraw", "prepareDraw", "receivemessage")))
+    if r.get("value") == "Unable to build correctly" or "exception" in console:
         details = r.get("Compiler Console") or _without_noise(r.get("System Console", ""))[0]
         if details:
-            raise RuntimeError("erreur FlexScript :\n" + details[-1500:])
+            import docs
+            raise RuntimeError("erreur FlexScript :\n" + docs.compact_errors(details[-1500:]))
     return r.get("value") or ""
 
 
@@ -243,6 +248,107 @@ def install_dir():
     return os.path.dirname(os.path.dirname(buf.value)).replace("\\", "/")
 
 
+def _agv_lines(agv):
+    """FlexScript qui crée chemins AGV, virages, points de contrôle et enregistre les AGV (méthode trouvée par essais :
+    chemins et points sont des enfants du navigateur ; finalizeSpatialChanges construit les points)."""
+    loop = agv.get("loop")
+    radius = float(agv.get("radius", 0) or 0)
+    paths = list(agv.get("paths") or [])
+    joins = [list(j) for j in (agv.get("joins") or [])]
+    if loop:
+        if not isinstance(loop, list) or len(loop) < 3:
+            raise ValueError("agv.loop : au moins 3 points [x, y], parcourus dans l'ordre (sens antihoraire = chemin de gauche à droite en bas)")
+        n0 = len(paths)
+        pts = [_vec(p, 2, "agv") for p in loop]
+        for i in range(len(pts)):
+            (x1, y1), (x2, y2) = pts[i], pts[(i + 1) % len(pts)]
+            d = math.hypot(x2 - x1, y2 - y1)
+            if d <= 2 * radius + 0.5:
+                raise ValueError(f"agv.loop : côté {i + 1} trop court pour le rayon {radius}")
+            ux, uy = (x2 - x1) / d, (y2 - y1) / d
+            paths.append({"from": [x1 + ux * radius, y1 + uy * radius], "to": [x2 - ux * radius, y2 - uy * radius]})
+        for i in range(len(pts)):
+            j = (i + 1) % len(pts)
+            joins.append([n0 + i + 1, None, n0 + j + 1, 0])  # None = bout du chemin
+    if not paths:
+        raise ValueError("agv : indiquer loop [[x,y],...] ou paths [[[x1,y1],[x2,y2]],...]")
+    prefix = str(agv.get("prefix", "AGV_"))
+    _names(prefix + "x", "agv.prefix")
+    segs = []
+    opts = []
+    for i, p in enumerate(paths):
+        o = p if isinstance(p, dict) else {"from": p[0], "to": p[1]}
+        if not isinstance(p, dict) and len(p) != 2:
+            raise ValueError("agv.paths : chaque chemin est [[x1,y1],[x2,y2]] ou {from, to, two_way, spur}")
+        (x1, y1), (x2, y2) = _vec(o["from"], 2, "agv"), _vec(o["to"], 2, "agv")
+        length = math.hypot(x2 - x1, y2 - y1)
+        if length < 0.5:
+            raise ValueError(f"agv : chemin {i + 1} trop court")
+        segs.append((x1, y1, x2, y2, length, math.degrees(math.atan2(y2 - y1, x2 - x1))))
+        opts.append(o)
+    # un seul navigateur par modèle : les points de contrôle et les AGV s'enregistrent toujours auprès du premier, et les AGV
+    # reviennent sur son premier chemin à chaque reset (un second réseau isolé est donc inatteignable)
+    b = ['treenode agvnav = NULL;',
+         'for (int k = 1; k <= model().subnodes.length; k++) if (getname(classobject(model().subnodes[k])) == "AGVNavigator") { agvnav = model().subnodes[k]; break; }',
+         'if (!objectexists(agvnav)) agvnav = createinstance(library().find("/AGV/AGVNavigator"), model());',
+         'Array agvp = [];']
+    for i, (x1, y1, x2, y2, length, ang) in enumerate(segs):
+        extra = ""
+        if opts[i].get("two_way") or opts[i].get("spur"):
+            extra += 'setvarnum(q, "isTwoWay", 1); '
+        if opts[i].get("spur"):
+            extra += 'setvarnum(q, "pathType", 3); '
+        b.append(f'{{ treenode q = createinstance(library().find("/AGV/StraightPath"), agvnav); setname(q, {fs(prefix + "Chemin" + str(i + 1))}); '
+                 f'Object qo = q; qo.location = Vec3({x1}, {y1}, 0); qo.rotation = Vec3(0, 0, {ang:.4f}); '
+                 f'setvarnum(q, "length", {length:.4f}); qo.size = Vec3({length:.4f}, 1, 0.1); {extra}'
+                 f'function_s(q, "finalizeSpatialChanges"); agvp.push(q); }}')
+    if not loop and agv.get("join") and not joins:
+        joins = [[i + 1, None, i + 2, 0] for i in range(len(segs) - 1)]
+    for j in joins:
+        ja, da, jb, db = j[:4]
+        opt = j[4] if len(j) > 4 and isinstance(j[4], dict) else {}
+        da = segs[int(ja) - 1][4] if da is None else float(da)
+        b.append(f'function_s(agvp[{int(ja)}], "joinTo", agvp[{int(jb)}], {da:.4f}, {float(db):.4f});')
+        if opt.get("two_way"):  # le virage créé par joinTo est le dernier enfant du navigateur
+            b.append('setvarnum(agvnav.subnodes[agvnav.subnodes.length], "isTwoWay", 1);')
+    # les virages créés par joinTo ne sont reliés au réseau qu'après un finalizeSpatialChanges (sinon « route introuvable »)
+    b.append('for (int k = 1; k <= agvnav.subnodes.length; k++) { treenode c = agvnav.subnodes[k]; '
+             'if (getname(classobject(c)).search("Path") >= 1) function_s(c, "finalizeSpatialChanges"); }')
+    cps = list(agv.get("control_points") or [])
+    if agv.get("wait", True) and loop and not radius:
+        # point d'attente au milieu de chaque chemin dont les deux extrémités ne sont pas déjà des points de contrôle
+        ends = {(round(c["x"], 3), round(c["y"], 3)) for c in cps}
+        for i, (x1, y1, x2, y2, length, ang) in enumerate(segs):
+            if (round(x1, 3), round(y1, 3)) in ends and (round(x2, 3), round(y2, 3)) in ends:
+                continue
+            cps.append({"name": f"Attente{i + 1}", "x": (x1 + x2) / 2, "y": (y1 + y2) / 2})
+    for j, c in enumerate(cps):
+        nm = c.get("name") or f"PC{j + 1}"
+        _names(nm, "agv.control_points")
+        b.append(f'{{ treenode q = createinstance(library().find("/AGV/ControlPoint"), agvnav); setname(q, {fs(prefix + "PC_" + nm)}); '
+                 f'Object qo = q; qo.location = Vec3({float(c["x"])}, {float(c["y"])}, 0); function_s(q, "finalizeSpatialChanges"); '
+                 + (f'contextdragconnection(q, model().find({fs(c["object"])}), "A"); ' if c.get("object") else "") + '}')
+    for j, a in enumerate(agv.get("areas") or []):
+        # aire de contrôle : la création passe par le mode d'édition AGV::ControlArea (méthode lue dans AGV.t, module AGV)
+        nm = a.get("name") or f"Aire{j + 1}"
+        _names(nm, "agv.areas")
+        x1, y1, x2, y2 = (float(a[k]) for k in ("x1", "y1", "x2", "y2"))
+        b.append(f'{{ treenode mode = node("MAIN:/project/exec/globals/editmodes/AGV/AGV::ControlArea"); '
+                 f'treenode q = function_s(mode, "addControlArea", {x1}, {y1}, 0, model(), 0); setname(q, {fs(prefix + "Aire_" + nm)}); '
+                 f'function_s(mode, "dragCorner", q, {x2}, {y2}, 0); function_s(mode, "validateSizes", q); function_s(q, "finalizeSpatialChanges"); '
+                 f'setvarnum(q, "maxAllocations", {int(a.get("max", 1))}); }}')
+    for m in agv.get("members") or []:
+        b.append(f'contextdragconnection(agvnav, model().find({fs(m)}), "A"); function_s(agvnav, "addMember", model().find({fs(m)}));')
+    b.append('function_s(agvnav, "resetRoutingTables");')
+    sp = agv.get("speeds") or {}
+    if sp:
+        fwd = float(sp.get("forward", 1)); rev = float(sp.get("reverse", fwd))
+        b.append(f'{{ treenode sp = getvarnode(agvnav, "agvTypes").subnodes[1].find("speeds"); '
+                 f'for (int r = 5; r <= 7; r++) {{ sp.subnodes[r].subnodes[1].value = {fwd}; sp.subnodes[r].subnodes[2].value = {fwd}; }} '
+                 f'for (int r = 10; r <= 12; r++) {{ sp.subnodes[r].subnodes[1].value = {rev}; sp.subnodes[r].subnodes[2].value = {rev}; }} }}')
+    return b
+
+
 def build_script(spec):
     """Vérifie la demande et renvoie (script de contrôle, script de construction, noms créés)."""
     objects = spec.get("objects") or []
@@ -250,11 +356,12 @@ def build_script(spec):
     centers = spec.get("centers") or []
     transports = spec.get("transports") or []
     astar = spec.get("astar") or {}
+    agv = spec.get("agv") or {}
     tables = spec.get("tables") or []
     timetables = spec.get("timetables") or []
     breakdowns = spec.get("breakdowns") or []
-    if not (objects or flows or centers or transports or astar or tables or timetables or breakdowns):
-        raise ValueError("rien à construire : indiquer objects, flows, centers, transports, astar, tables, "
+    if not (objects or flows or centers or transports or astar or agv or tables or timetables or breakdowns):
+        raise ValueError("rien à construire : indiquer objects, flows, centers, transports, astar, agv, tables, "
                          "timetables ou breakdowns")
 
     new = []
@@ -288,6 +395,7 @@ def build_script(spec):
             raise ValueError("centers et transports : paires [a, b]")
         refs += pair
     refs += list(astar.get("members") or [])
+    refs += list(agv.get("members") or []) + [c["object"] for c in agv.get("control_points") or [] if c.get("object")]
     for group in timetables + breakdowns:
         refs += list(group.get("members") or [])
     for r in refs:
@@ -449,6 +557,8 @@ for (int k = 1; k <= from{i}.length; k++) {{
 	touched.push(f);
 }}""")
 
+    if agv:
+        b += _agv_lines(agv)
     if astar:
         b.append("""treenode nav = NULL;
 for (int k = 1; k <= model().subnodes.length; k++)
@@ -477,6 +587,8 @@ if (!objectexists(nav)) nav = createinstance(library().find("/astar/AStarNavigat
             # Sans ces deux réglages, l'emploi du temps créé par script ne se déclenche pas.
             b.append(f'setvarnum(d{i}, "repeattype", 0); setvarnum(d{i}, "repeattime", {float(x.get("repeat", 86400))});')
         else:
+            if "mtbf" in x and "first" not in x:
+                x = dict(x, first=x["mtbf"])  # sans firstmtbf, la simulation s'arrête à la première panne
             for key, var in (("mtbf", "mtbf"), ("mttr", "mttr"), ("first", "firstmtbf")):
                 if key in x:
                     node = f"d{i}_{key}"

@@ -153,6 +153,24 @@ def blocking_dialog():
     return " | ".join(" ".join(t.split()) for t in texts if t)
 
 
+def close_dialog():
+    """Ferme la boîte de dialogue d'information de FlexSim (WM_CLOSE, sans souris). Renvoie son texte, "" s'il n'y en a pas."""
+    text = blocking_dialog()
+    if not text:
+        return ""
+    pid = _flexsim_pid()
+
+    def cb(hwnd, _):
+        p = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value == pid and user32.IsWindowVisible(hwnd) and fswin._cls(hwnd) == "#32770":
+            user32.PostMessageW(hwnd, 0x0010, 0, 0)
+        return True
+
+    user32.EnumWindows(fswin.WNDENUMPROC(cb), 0)
+    return text
+
+
 def wait_idle(timeout_s):
     """Attend que le thread d'interface de FlexSim soit libre (WM_NULL synchrone)."""
     res = ctypes.c_size_t()
@@ -209,6 +227,10 @@ def execute(code, timeout_s=120):
     if main and not user32.IsWindowEnabled(main):
         dialog = blocking_dialog()
         if dialog:
+            if dialog.startswith(("AGV Deadlock", "Navigation Error")):  # simple information : fermée sans souris, le modèle reste à étudier
+                close_dialog()
+                time.sleep(1.0)
+                raise RuntimeError(f"erreur AGV (boîte fermée) : {dialog}. Interblocage : ajouter un point de contrôle d'attente avant les postes ; route introuvable : vérifier que chaque poste est relié à un point de contrôle posé sur un chemin.")
             raise RuntimeError(f"FlexSim attend une réponse à une boîte de dialogue ({dialog}) : la fermer puis réessayer")
     if main and user32.IsIconic(main):  # réduit : le bouton Exécuter serait hors écran
         user32.ShowWindow(main, 9)  # SW_RESTORE

@@ -38,6 +38,7 @@ Testé uniquement avec Claude Code pour l'instant.
 | Outil | Rôle |
 |---|---|
 | `flexsim_model` | Résumé du modèle : objets, positions, liaisons. |
+| `flexsim_aide` | Notices courtes et pièges connus (AGV, pannes, Process Flow...), à consulter avant de scripter. |
 | `flexsim_inspect` | Ports, labels, variables et code d'un objet ; sans nom, types d'objets et d'articles disponibles. |
 | `flexsim_exec` | Exécute du FlexScript et renvoie le résultat et les erreurs. |
 | `flexsim_build` | Crée et relie des objets en un appel, puis compile leurs règles. N'écrase rien. |
@@ -50,7 +51,9 @@ Testé uniquement avec Claude Code pour l'instant.
 
 `flexsim_processflow` sait faire : délais, code FlexScript, attente d'un événement, et tâches d'une ressource mobile (se déplacer, travailler, charger, décharger). Les étapes s'enchaînent dans l'ordre : pas de listes, de décisions ni d'embranchements.
 
-Pas encore couvert : listes et embranchements du Process Flow, chemins AGV, points de décision et cellules photoélectriques, labels d'emplacement des racks, arrière-plan, import Excel.
+`flexsim_build` crée aussi un réseau AGV complet (option `agv` : boucle à coins arrondis, chemins, raccords, points de contrôle, aires de contrôle, vitesses).
+
+Pas encore couvert : listes et embranchements du Process Flow, déclencheurs des cellules photoélectriques, stationnement des AGV (Process Flow du module), labels d'emplacement des racks, import Excel, import de plans DWG (un DWG abîmé peut faire fermer FlexSim : le serveur refuse de charger un .dwg/.dxf par script).
 
 Exemple pour `flexsim_build` :
 
@@ -66,6 +69,73 @@ Exemple pour `flexsim_build` :
   "transports": [["Stock", "AGV"]]
 }
 ```
+
+## Utiliser une IA locale (conforme RGPD)
+
+Le serveur ne fait aucun appel réseau : il parle seulement à FlexSim, sur le même PC. Si le modèle de langage tourne lui aussi sur ce PC, **aucune donnée (modèle FlexSim, noms, volumes) ne quitte la machine** : c'est la voie la plus simple pour un usage conforme au RGPD. Avec un service en ligne, le texte de vos échanges et les résultats des outils partent chez le fournisseur.
+
+```
+Vous  ->  application (LM Studio, ...)  ->  modèle local (Gemma)
+                    |
+                    | MCP (stdio)
+                    v
+          server.py (ce dépôt)  ->  messages Windows  ->  FlexSim ouvert
+```
+
+- Le **modèle** comprend la demande et choisit les outils.
+- L'**application** (hôte MCP) lance `server.py`, lui transmet les appels du modèle et rend les réponses au modèle.
+- **`server.py`** exécute dans FlexSim et renvoie le résultat. FlexSim doit être ouvert avec un modèle.
+
+### 1. Choisir le moteur
+
+| Moteur | MCP | Remarque |
+|---|---|---|
+| [LM Studio](https://lmstudio.ai) (0.3.17 ou plus) | Intégré | Le plus simple : interface graphique et fichier `mcp.json`. |
+| [Ollama](https://ollama.com) | Non, par lui-même | Il ne fait que servir le modèle. Il faut une application cliente qui parle MCP et utilise Ollama (Cline, Continue, Open WebUI, etc. : à vérifier selon la version). |
+
+### 2. Choisir le modèle Gemma selon la mémoire vidéo (VRAM)
+
+Gemma 4 existe en plusieurs tailles (E2B, E4B, 12B, 26B A4B, 31B). Valeurs indicatives en quantification 4 bits, hors contexte long (les guides publiés varient de 2 à 4 Go ; vérifiez la fiche du modèle) :
+
+| VRAM de la carte | Modèle conseillé | Étiquette Ollama |
+|---|---|---|
+| 6 Go | Gemma 4 E4B | `gemma4:e4b` |
+| 8 à 12 Go | Gemma 4 12B | `gemma4:12b` |
+| 16 à 24 Go | Gemma 4 26B A4B | `gemma4:26b` |
+| 24 Go et plus | Gemma 4 31B | `gemma4:31b` |
+
+Plus le modèle est petit, plus il se trompe dans les appels d'outils : commencez par le plus grand que votre carte accepte, gardez de la marge pour le contexte, et préférez les petites demandes. Pour vérifier la mémoire : `nvidia-smi`.
+
+### 3. Brancher le serveur
+
+**LM Studio** : onglet *Program* > *Install* > *Edit mcp.json*, puis :
+
+```json
+{
+  "mcpServers": {
+    "flexsim": {
+      "command": "python",
+      "args": ["-I", "C:\\chemin\\vers\\flexsim-mcp\\server.py"]
+    }
+  }
+}
+```
+
+Enregistrez : le serveur démarre. Chargez le modèle Gemma, ouvrez FlexSim avec un modèle, puis demandez : « Résume le modèle FlexSim ouvert ».
+
+**Ollama** : installez le modèle (`ollama pull gemma4:12b`), puis déclarez le même bloc `mcpServers` dans l'application cliente choisie.
+
+### 4. Vérifier
+
+1. FlexSim est ouvert avec un modèle.
+2. Dans l'application, l'outil `flexsim_model` apparaît dans la liste des outils MCP.
+3. Une demande de résumé du modèle renvoie la liste de vos objets.
+
+### Précautions
+
+- Mettez les données d'entreprise sensibles hors du modèle de test tant que vous n'avez pas validé le montage.
+- Les sauvegardes automatiques sont dans `Documents\flexsim-mcp-sauvegardes` : ce sont des copies de votre modèle, à protéger comme le modèle lui-même.
+- Le RGPD vise les données personnelles : un modèle FlexSim n'en contient en général pas, mais des noms d'opérateurs ou d'équipes peuvent en être.
 
 ## À savoir
 

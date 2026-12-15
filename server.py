@@ -11,6 +11,7 @@ import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import docs  # noqa: E402
 import driver  # noqa: E402
 import features  # noqa: E402
 import fswin  # noqa: E402
@@ -19,11 +20,8 @@ TOOLS = [
     {
         "name": "flexsim_exec",
         "description": (
-            "Exécute du FlexScript dans la session FlexSim ouverte (fenêtre Script) et renvoie la valeur "
-            "retournée par `return`, plus les nouvelles lignes des consoles (erreurs de compilation, exceptions). "
-            "Pour lire beaucoup de données, construire une chaîne et la retourner. "
-            "Contrôle de la simulation : resetmodel(); go(); stop(); Model.time. "
-            "Si le code supprime ou recharge des objets, le modèle est d'abord sauvegardé automatiquement."
+            "Exécute du FlexScript dans FlexSim ; renvoie la valeur du `return` et les erreurs (courtes, avec piste). "
+            "Données volumineuses : construire une chaîne. Sauvegarde auto avant suppression. Doute sur une commande : flexsim_aide."
         ),
         "inputSchema": {
             "type": "object",
@@ -34,6 +32,11 @@ TOOLS = [
                 "backup": {"type": "boolean", "description": "Sauvegarder avant un code destructif (défaut true)."},
             },
         },
+    },
+    {
+        "name": "flexsim_aide",
+        "description": "Cherche une commande, classe ou méthode FlexScript dans la doc locale (signature + exemple) et les pièges connus. À consulter avant d'écrire du code incertain.",
+        "inputSchema": {"type": "object", "properties": {"q": {"type": "string", "description": "mot-clé"}, "n": {"type": "integer", "description": "résultats (défaut 5)"}}, "required": ["q"]},
     },
     {
         "name": "flexsim_model",
@@ -79,6 +82,7 @@ TOOLS = [
                     "triggers": {"type": "object", "description": "OnCreation, OnEntry, OnExit, OnProcessFinish, OnSetupFinish, OnLoad, OnUnload, OnReset, OnMessage -> code FlexScript (current et item définis)."},
                     "schedule": {"type": "array", "items": {"type": "array"}, "description": "Source : planning d'arrivée [[temps, nom, quantité], ...]."}},
                     "required": ["name", "type"]}},
+                "agv": {"type": "object", "description": "Réseau AGV : {loop: [[x,y],...] boucle fermée parcourue dans l'ordre, radius: rayon des virages ; paths: [[[x1,y1],[x2,y2]] ou {from,to,two_way,spur}], joins: [[chemin,distance,chemin,distance],...] (distance None = bout), control_points: [{name,x,y,object}], wait (défaut vrai : points d'attente contre l'interblocage), members: [TaskExecuter], speeds: {forward, reverse}, areas: [{name,x1,y1,x2,y2,max}] (aires de contrôle), prefix}."},
                 "astar": {"type": "object", "description": "{members: [ressources mobiles ou obstacles], barriers: [[[x1,y1],[x2,y2]], ...]}"},
                 "tables": {"type": "array", "items": {"type": "object"}, "description": "Tables globales [{name, rows: [[...]]}]."},
                 "timetables": {"type": "array", "items": {"type": "object"}, "description": "Emplois du temps [{name, members: [...], down: [[début_s, durée_s]], repeat: période_s (défaut 86400)}]."},
@@ -110,10 +114,8 @@ TOOLS = [
     {
         "name": "flexsim_run",
         "description": (
-            "Simule jusqu'à un temps donné à vitesse maximale, puis renvoie pour chaque objet entrées, sorties, "
-            "contenu moyen et max, temps de séjour et pourcentage de temps par état (bloqué, traitement...), plus les "
-            "erreurs. Permet des réplications (germes différents) et des scénarios sur une variable numérique. "
-            "Remet ensuite la vitesse, l'arrêt et les variables d'origine."
+            "Simule jusqu'à `until` s à vitesse max ; renvoie par objet entrées, sorties, contenu, séjour, % par état, "
+            "et les erreurs. Réplications et scénarios (variable numérique) possibles ; état d'origine restauré."
         ),
         "inputSchema": {
             "type": "object",
@@ -156,6 +158,8 @@ _VIEW_PATH = re.compile(r"VIEW:/active/\S*?/Script>script")
 
 def _clean_console(text):
     """Raccourcit le chemin de la fenêtre Script et retire les blocs répétés."""
+    if "Flexscript Error" in text:
+        return docs.compact_errors(text)
     text = _VIEW_PATH.sub("script", text.replace("\r\n", "\n"))
     blocks, seen = [], set()
     for block in re.split(r"\n\s*\n", text):
@@ -188,6 +192,8 @@ def call_tool(name, args):
                 code = f.read()
         if not code:
             raise ValueError("indiquer `code` ou `file`")
+        if re.search(r"(?i)\.(dwg|dxf)\b", code) and re.search(r"(?i)loadthreedobject|import", code):
+            raise RuntimeError("code non exécuté : charger un plan .dwg/.dxf fait fermer FlexSim (plantage constaté avec le plan du modèle 9, par script et par l'interface). Convertir le plan ou le placer à la main.")
         saved = None
         if args.get("backup", True) and features.DESTRUCTIVE.search(code):
             try:
@@ -200,6 +206,8 @@ def call_tool(name, args):
         if saved:
             text += f"\n[sauvegarde avant suppression] {saved}"
         return text, failed
+    if name == "flexsim_aide":
+        return docs.search(args.get("q", ""), max(1, min(int(args.get("n", 5)), 15))), False
     if name == "flexsim_inspect":
         return features.inspect(args.get("name")), False
     if name == "flexsim_build":
@@ -238,7 +246,7 @@ def handle(msg):
         return {
             "protocolVersion": params.get("protocolVersion", "2025-06-18"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "flexsim", "version": "0.4.1"},
+            "serverInfo": {"name": "flexsim", "version": "0.6.0"},
         }
     if method == "ping":
         return {}
