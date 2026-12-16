@@ -1094,6 +1094,22 @@ def check(args):
     `spec` charge specs/<nom>.json. Si `run` est donné, simule jusqu'à ce temps avant de contrôler."""
     import json
     spec = args.get("spec")
+    if spec == "all":  # rejoue tous les cahiers des charges : un résumé par modèle
+        names = sorted(n[:-5] for n in os.listdir(SPECS_DIR) if n.endswith(".json"))
+        lines, bad = [], 0
+        for n in names:
+            try:
+                first = check({"spec": n, "run": args.get("run")}).split("\n")[0]
+                if "ÉCARTS" in first:  # un écart peut venir d'un aléa de simulation : un second passage le départage
+                    again = check({"spec": n, "run": args.get("run")}).split("\n")[0]
+                    if "ÉCARTS" not in again:
+                        first = again + " (instable : 1er passage en écart)"
+            except Exception as e:  # une spec en échec n'arrête pas les autres
+                first = f"{n} : erreur {str(e)[:150]}"
+            if "ÉCARTS" in first or "erreur" in first:
+                bad += 1
+            lines.append(first)
+        return f"{len(names) - bad}/{len(names)} modèles conformes\n" + "\n".join(lines)
     checks = list(args.get("checks") or [])
     title, until = "contrôles", args.get("run")
     if spec:

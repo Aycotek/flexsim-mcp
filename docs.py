@@ -39,6 +39,7 @@ PITFALLS = [
     ("fonction déclaration function void", "On ne peut pas déclarer de fonction (`function void ...`) dans un script de la fenêtre Script."),
     ("chaîne longue tronquée résultat fichier", "Le champ résultat coupe les longues chaînes : écrire dans un fichier (fileopen/fpt/fileclose) ou utiliser features.dump."),
     ("label reset labels assert", "Les labels des objets sont remis à zéro au reset du modèle : `labels.assert(\"nom\")` au démarrage."),
+    ("indexOf position base 1 chaîne", "`s.indexOf(\"x\")` est en base 1 : 1 = au début, -1 = absent (donc `== 1` pour « commence par »). `setnodestr` sur un code (sendtoport, creationtrigger) ne le recompile pas : appeler `buildnodeflexscript(noeud)` ensuite. Source -> 3 convoyeurs par type : connecter la source à chaque entrée (contextdragconnection) et mettre dans `>variables/sendtoport` : `Object item = param(1); return getlabel(item,\"Type\");`."),
     ("numtostring arrondi décimale", "`numtostring(x)` ARRONDIT à l'entier : utiliser `numtostring(x,0,2)` pour 2 décimales (sinon un contrôle de couleur lit 0 ou 1)."),
     ("boîte compiler cmdcompile bloque", "La boîte « compiler d'abord ? » bloque tout appel MCP tant qu'elle est ouverte (flexsim_check échoue) : la fermer avec OK. Ne pas appeler cmdcompile() sur un modèle utilisateur (boîte « erreurs de syntaxe / Visual C++ », Annuler)."),
     ("sauvegarde fsm ctrl s backup", "`flexsim_backup save` n'écrit qu'une copie .t ; pour enregistrer le .fsm : Ctrl+S dans FlexSim (ou save_as une fois, nom nouveau)."),

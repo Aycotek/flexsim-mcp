@@ -61,9 +61,15 @@ def find_script():
         panes.sort(key=lambda p: (not p[0]["visible"], p[1]["rect"][2] <= 8))
         if panes and (panes[0][0]["visible"] or panes[0][1]["rect"][2] > 8):
             return panes[0]
-        if attempt == 0:
+        if attempt == 0 and not panes:
             _open_script_window(kids)
             time.sleep(2.0)
+    # dernier recours : un panneau complet même masqué (les messages Windows passent quand même),
+    # le plus récent d'abord ; on n'en ouvre pas un de plus (chaque clic empile un onglet vide)
+    _, kids, by_parent = _layout()
+    panes = _script_panes(kids, by_parent)
+    if panes:
+        return panes[-1]
     raise RuntimeError("fenêtre Script introuvable")
 
 
@@ -153,6 +159,30 @@ def blocking_dialog():
     return " | ".join(" ".join(t.split()) for t in texts if t)
 
 
+def accept_dialog():
+    """Clique OK (BM_CLICK, sans souris) sur la boîte de dialogue de FlexSim ; renvoie son texte, "" s'il n'y en a pas."""
+    text = blocking_dialog()
+    if not text:
+        return ""
+    pid = _flexsim_pid()
+
+    def on_button(btn, _):
+        if fswin._cls(btn) == "Button" and fswin.get_text(btn).replace("&", "").strip().upper() in ("OK", "OUI", "YES"):
+            fswin.click_button(btn)
+            return False
+        return True
+
+    def cb(hwnd, _):
+        p = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value == pid and user32.IsWindowVisible(hwnd) and fswin._cls(hwnd) == "#32770":
+            user32.EnumChildWindows(hwnd, fswin.WNDENUMPROC(on_button), 0)
+        return True
+
+    user32.EnumWindows(fswin.WNDENUMPROC(cb), 0)
+    return text
+
+
 def close_dialog():
     """Ferme la boîte de dialogue d'information de FlexSim (WM_CLOSE, sans souris). Renvoie son texte, "" s'il n'y en a pas."""
     text = blocking_dialog()
@@ -226,6 +256,14 @@ def execute(code, timeout_s=120):
     main = fswin.find_main_window()
     if main and not user32.IsWindowEnabled(main):
         dialog = blocking_dialog()
+        if dialog and "recommended that you Compile First" in dialog:  # simple avis : OK, la commande continue
+            accept_dialog()
+            time.sleep(1.0)
+            dialog = blocking_dialog()
+        if dialog and "compiler detected syntax errors" in dialog:  # on refuse d'ouvrir Visual C++
+            close_dialog()
+            time.sleep(1.0)
+            raise RuntimeError("erreur de syntaxe détectée à la compilation du modèle (boîte fermée) : voir flexsim_exec sur la Compiler Console ; ne pas appeler cmdcompile()")
         if dialog:
             if dialog.startswith(("AGV Deadlock", "Navigation Error")):  # simple information : fermée sans souris, le modèle reste à étudier
                 close_dialog()

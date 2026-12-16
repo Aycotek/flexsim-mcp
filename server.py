@@ -140,7 +140,7 @@ TOOLS = [
     },
     {
         "name": "flexsim_check",
-        "description": ("Vérifie le modèle ouvert contre le cahier des charges du cours : `spec` (nom d'un fichier de specs/, ex. modele12) "
+        "description": ("Vérifie le modèle ouvert contre le cahier des charges du cours : `spec` (nom d'un fichier de specs/, ex. modele12 ; `all` rejoue tous les modèles et donne un résumé) "
                         "et/ou `checks` [{name, code FlexScript qui retourne une valeur, expect|min|max}]. `run` simule d'abord. "
                         "À lancer avant d'annoncer qu'un modèle est terminé ; chaque écart est listé."),
         "inputSchema": {"type": "object", "properties": {"spec": {"type": "string"}, "run": {"type": "number"},
@@ -256,7 +256,7 @@ def handle(msg):
         return {
             "protocolVersion": params.get("protocolVersion", "2025-06-18"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "flexsim", "version": "0.7.0"},
+            "serverInfo": {"name": "flexsim", "version": "0.8.0"},
         }
     if method == "ping":
         return {}
