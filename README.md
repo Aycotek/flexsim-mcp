@@ -43,15 +43,18 @@ Testé uniquement avec Claude Code pour l'instant.
 | `flexsim_exec` | Exécute du FlexScript et renvoie le résultat et les erreurs. |
 | `flexsim_build` | Crée et relie des objets en un appel, puis compile leurs règles. N'écrase rien. |
 | `flexsim_processflow` | Crée un Process Flow général : source de jetons, étapes à la suite, boucle éventuelle. |
+| `flexsim_check` | Vérifie le modèle contre un cahier des charges chiffré (`spec=modele12`, ou `spec=all` pour rejouer tous les modèles du cours) : chaque écart est listé, un second passage signale les résultats instables. |
 | `flexsim_run` | Simule et renvoie entrées, sorties, stocks moyens et max, temps de séjour, temps par état et erreurs. Réplications et scénarios. |
 | `flexsim_capture` | Image de la vue 3D : vue actuelle, de dessus ou en biais, sur tout le modèle ou un objet. |
 | `flexsim_backup` | Sauvegarde, liste, restaure, ou enregistre sous un nouveau fichier. |
 
 `flexsim_build` sait aussi régler : type d'article et planning d'arrivée d'une source, quantités d'un Combiner, étapes d'un MultiProcessor, apparence, labels, déclencheurs, réseaux de déplacement, navigation A* avec obstacles, tables globales, emplois du temps et pannes.
 
-`flexsim_processflow` sait faire : délais, code FlexScript, attente d'un événement, et tâches d'une ressource mobile (se déplacer, travailler, charger, décharger). Les étapes s'enchaînent dans l'ordre : pas de listes, de décisions ni d'embranchements.
+`flexsim_processflow` sait faire : délais, code FlexScript, attente d'un événement, et tâches d'une ressource mobile (se déplacer, travailler, charger, décharger). Les étapes s'enchaînent dans l'ordre : pas de listes, de décisions ni d'embranchements. Les blocs sont empilés comme dans FlexSim ; **les flèches (source vers première étape, boucle) doivent être tirées à la souris**, car celles créées par script sont effacées au Reset. Le serveur indique lesquelles tirer.
 
 `flexsim_build` crée aussi un réseau AGV complet (option `agv` : boucle à coins arrondis, chemins, raccords, points de contrôle, aires de contrôle, vitesses).
+
+Limites connues (V1) : connecteurs Decide/Split du Process Flow non créables par script ; import Excel impossible sans Excel installé ; plan DWG du modèle 9 non importé.
 
 Pas encore couvert : listes et embranchements du Process Flow, déclencheurs des cellules photoélectriques, stationnement des AGV (Process Flow du module), labels d'emplacement des racks, import Excel, import de plans DWG (un DWG abîmé peut faire fermer FlexSim : le serveur refuse de charger un .dwg/.dxf par script).
 
