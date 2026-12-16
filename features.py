@@ -21,7 +21,7 @@ FOLDERS = ["/fixedresources/", "/taskexecuters/", "/warehousing/", "/conveyor/",
 DESTRUCTIVE = re.compile(
     r"(\.destroy\s*\(|\bdestroyobject\s*\(|\bdestroynode\b|\bclearcontents\s*\(|\.subnodes\.clear\s*\("
     r"|\bnewmodel\s*\(|\bloadmodel\b|\bcmdloadtree\s*\(|\bdeletemodel\b)")
-NOISE = ("OnMouseMove", "treewin__", "OnPreDraw", "prepareDraw")
+NOISE = ("OnMouseMove", "treewin__", "OnPreDraw", "prepareDraw", "eventfunctions/OnDraw", "callMemberFunction() main function")
 
 
 def fs(text):
@@ -650,7 +650,7 @@ for (int i = 1; i <= a.length; i++) {{
 
 # --- Process Flow ------------------------------------------------------------
 
-PF_STEPS = ("delay", "code", "set", "wait", "resource", "travel", "work", "load", "unload", "end")
+PF_STEPS = ("delay", "code", "visual", "set", "wait", "resource", "travel", "work", "load", "unload", "end")
 
 
 def _pf_object(name):
@@ -678,6 +678,9 @@ def _pf_activities(steps):
             out.append(("Delay", str(v)))
         elif key == "code":
             out.append(("CustomCode", str(v)))
+        elif key == "visual":  # activité « Change Visual » : {"object": nom, "color": [r, g, b]}
+            c = v.get("color") or [1, 1, 1]
+            out.append(("ChangeVisual", f'Object _o = model().find({fs(_names(v.get("object"), "visual.object"))}); _o.color = Color({float(c[0])}, {float(c[1])}, {float(c[2])});'))
         elif key == "set":
             out.append(("CustomCode", "\n".join(f"token.{_names(k, 'label')} = {e};" for k, e in v.items())))
         elif key == "wait":
@@ -740,8 +743,9 @@ def processflow(spec):
     checks = [f'if (objectexists(model().find("Tools/ProcessFlow/{name}"))) return "le Process Flow {name} existe déjà";']
     checks += [f'if (!objectexists({_pf_object(n)})) return "objet absent : " + {fs(n)};' for n in sorted(needed)]
     if trigger:
-        checks.append(f'if (objectexists({_pf_object(trigger[0])}.find(">variables/{trigger[1]}"))) '
-                      f'return {fs(trigger[0] + " a déjà un déclencheur " + trigger[2])};')
+        checks.append(f'{{ treenode _t = {_pf_object(trigger[0])}.find(">variables/{trigger[1]}"); '
+                      f'if (objectexists(_t) && getnodestr(_t).indexOf("Token.create") >= 0) '
+                      f'return {fs(trigger[0] + " a déjà un déclencheur " + trigger[2] + " (un Process Flow le gère déjà)")}; }}')
     verdict = run("\n".join(checks) + '\nreturn "OK";')
     if verdict != "OK":
         raise ValueError("rien n'a été modifié. " + verdict)
@@ -752,12 +756,15 @@ def processflow(spec):
              'treenode pf = dropuserlibraryobject(library().find("/processflow/ProcessFlow"));',
              f"pf.name = {fs(name)};", 'treenode acts = library().find("/processflow/activities");', "Array a = [];"]
     for i, (kind, value) in enumerate([(source, None)] + activities, 1):
-        lines.append(f'{{ treenode n = createcopy(acts.find("{kind}"), pf, 1); n.name = "{i:02d} {kind}"; a.push(n); }}')
+        brk = back if (repeat and back > 2) else 0  # la cible de la boucle doit être la tête d'une pile : on coupe la pile avant elle
+        py = 122 if i == 1 else 174 + (i - 2) * 20 + (30 if brk and i >= brk else 0)  # source seule, puis blocs empilés (hauteur 20)
+        lines.append(f'{{ treenode n = createinstance(acts.find("{kind}"), pf); n.name = "{i:02d} {kind}"; '
+                     f'setnodenum(spatialx(n), 131); setnodenum(spatialy(n), {py}); a.push(n); }}')
         node = f"a[{i}]"
         if kind == "Delay":
             q = f'getvarnode({node}, "delayTimeNode")'
             lines.append("{ " + _code_node(q, header + f"return {value};") + " }")
-        elif kind == "CustomCode":
+        elif kind in ("CustomCode", "ChangeVisual"):
             q = f'getvarnode({node}, "codeNode")'
             lines.append("{ " + _code_node(q, header + value) + " }")
         elif kind == "TEDelay":
@@ -766,10 +773,11 @@ def processflow(spec):
             lines.append(f'{{ treenode e = getvarnode({node}, "events").subnodes[1]; '
                          f'nodepoint(e.find("objRef"), {_pf_object(value["object"])}); '
                          f'e.find("eventName").value = {fs(value["event"])}; }}')
-    lines.append('for (int i = 1; i < a.length; i++) { nodepoint(getvarnode(a[i], "next"), a[i + 1]); '
+    # blocs empilés = pointeurs next/prev ; la flèche source -> pile et la boucle = connexions de port
+    skip = (back - 1) if (repeat and back > 2) else 0
+    lines.append(f'for (int i = 2; i < a.length; i++) {{ if (i == {skip}) continue; nodepoint(getvarnode(a[i], "next"), a[i + 1]); '
                  'nodepoint(getvarnode(a[i + 1], "prev"), a[i]); }')
-    if repeat:
-        lines.append(f'nodepoint(getvarnode(a[a.length], "next"), a[{back}]);')
+    # les flèches (source -> pile, boucle) sont des connexions de port : un script ne sait pas les rendre durables (effacées au Reset), il faut les tirer à la souris
     if "every" in start:
         q = 'getvarnode(a[1], "interArrivalTime")'
         lines.append("{ " + _code_node(q, "Object current = param(1);\ntreenode activity = param(2);\n"
@@ -812,7 +820,7 @@ def processflow(spec):
         raise ValueError(f"Process Flow retiré, il ne démarre pas. {e}\nsauvegarde d'avant : {saved}")
     listing = "\n".join(f"  {i:02d} {kind}" for i, (kind, _) in enumerate([(source, None)] + activities, 1))
     return (f"Process Flow {name} créé et réinitialisé sans erreur"
-            + (f", boucle vers l'activité {back:02d}" if repeat else "") + f" :\n{listing}\nsauvegarde d'avant : {saved}")
+            + (f", boucle vers l'activité {back:02d} (flèches à tirer à la souris : source->02, " + (f"{back-1:02d}->{back:02d}, " if back > 2 else "") + f"dernière->{back:02d})" if repeat else "") + f" :\n{listing}\nsauvegarde d'avant : {saved}")
 
 
 # --- simulation --------------------------------------------------------------
@@ -1076,3 +1084,56 @@ def capture(width=1280, height=720, view="current", focus=None):
     finally:
         os.remove(path)
     return base64.b64encode(png).decode("ascii")
+
+
+SPECS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "specs")
+
+
+def check(args):
+    """Vérifie le modèle ouvert contre un cahier des charges : une liste de contrôles {name, code, expect|min|max}.
+    `spec` charge specs/<nom>.json. Si `run` est donné, simule jusqu'à ce temps avant de contrôler."""
+    import json
+    spec = args.get("spec")
+    checks = list(args.get("checks") or [])
+    title, until = "contrôles", args.get("run")
+    if spec:
+        if not NAME.fullmatch(str(spec)):
+            raise ValueError("spec : nom simple (lettres, chiffres, _)")
+        path = os.path.join(SPECS_DIR, spec + ".json")
+        if not os.path.exists(path):
+            raise ValueError("spec inconnue : " + spec + " (fichiers : " + ", ".join(
+                sorted(f[:-5] for f in os.listdir(SPECS_DIR) if f.endswith(".json"))) + ")")
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        title = data.get("titre", spec)
+        checks = data.get("checks", []) + checks
+        until = until if until is not None else data.get("run")
+    if not checks:
+        raise ValueError("indiquer `spec` ou `checks`")
+    out = []
+    if until:
+        simulate({"until": float(until)}, 300)
+        out.append(f"simulation de {float(until):.0f} s faite avant les contrôles")
+    ok = 0
+    for c in checks:
+        try:
+            raw = run(c["code"])
+        except RuntimeError as e:
+            out.append(f"KO   {c['name']} : erreur {str(e)[:120]}")
+            continue
+        val = raw.strip()
+        try:
+            num = float(val)
+        except ValueError:
+            num = None
+        good = True
+        if "expect" in c:
+            good = (num is not None and abs(num - float(c["expect"])) < 1e-6) if num is not None and not isinstance(c["expect"], str) else val == str(c["expect"])
+        if num is not None and "min" in c and num < float(c["min"]):
+            good = False
+        if num is not None and "max" in c and num > float(c["max"]):
+            good = False
+        ok += good
+        out.append(("OK  " if good else "KO  ") + f" {c['name']} -> {val}" + (f"  [connu : {c['known']}]" if (not good and c.get("known")) else ""))
+    out.insert(0, f"{title} : {ok}/{len(checks)} contrôles réussis" + ("" if ok == len(checks) else " (ÉCARTS : ne pas annoncer « terminé »)"))
+    return "\n".join(out)

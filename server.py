@@ -139,6 +139,14 @@ TOOLS = [
             "view": {"type": "string", "enum": ["current", "top", "iso"]}, "focus": {"type": "string"}}},
     },
     {
+        "name": "flexsim_check",
+        "description": ("Vérifie le modèle ouvert contre le cahier des charges du cours : `spec` (nom d'un fichier de specs/, ex. modele12) "
+                        "et/ou `checks` [{name, code FlexScript qui retourne une valeur, expect|min|max}]. `run` simule d'abord. "
+                        "À lancer avant d'annoncer qu'un modèle est terminé ; chaque écart est listé."),
+        "inputSchema": {"type": "object", "properties": {"spec": {"type": "string"}, "run": {"type": "number"},
+                        "checks": {"type": "array", "items": {"type": "object"}}}},
+    },
+    {
         "name": "flexsim_backup",
         "description": (
             "Sauvegardes du modèle, sans changer le fichier ouvert : save, list, ou restore "
@@ -206,6 +214,8 @@ def call_tool(name, args):
         if saved:
             text += f"\n[sauvegarde avant suppression] {saved}"
         return text, failed
+    if name == "flexsim_check":
+        return features.check(args), False
     if name == "flexsim_aide":
         return docs.search(args.get("q", ""), max(1, min(int(args.get("n", 5)), 15))), False
     if name == "flexsim_inspect":
@@ -246,7 +256,7 @@ def handle(msg):
         return {
             "protocolVersion": params.get("protocolVersion", "2025-06-18"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "flexsim", "version": "0.6.0"},
+            "serverInfo": {"name": "flexsim", "version": "0.7.0"},
         }
     if method == "ping":
         return {}
